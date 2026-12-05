@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """End-to-end test of menu.sh (v3.2 management menu).
 
-The menu runs on the merger host: 1 rotates THIS host's sing-box
-node credential UUID (inbounds rewritten, sing-box reloaded,
-subscription + nginx regenerated, merger nginx re-applied, agent
-re-registered; the merged link does NOT change and the same
-terminal QR install.sh prints is shown), 2 shows /status via the
-Unix socket, 0 exits.
+The menu runs on the merger host: 1 rotates ALL credentials at
+once — THIS host's sing-box node credential UUID + Trojan password
+(inbounds rewritten, sing-box restarted, subscription + nginx
+regenerated) AND the merged link's TOKEN (config rewritten, merger
+restarted, nginx re-applied, agent re-registered) — then prints
+the NEW merged link and the same terminal QR install.sh prints;
+2 shows /status via the Unix socket, 0 exits.
 
 The test runs the real menu.sh with a fake systemctl, fake curl,
 a fake nginx-apply.sh, a fake sing-box installer (the function
-interface rotate_uuid sources), a fake agent register.sh, a
+interface rotate_all sources), a fake agent register.sh, a
 pre-seeded config and the REAL sub_merge.py (copied into the fake
 install dir, so the QR is the real encoder), all behind MENU_*
 env overrides — nothing touches a real install.
@@ -28,7 +29,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD_TOKEN = "tok-old-11111111"
 REGISTER_TOKEN = "reg-test-22222222"
 OLD_UUID = "11111111-2222-3333-4444-555555555555"
+OLD_TROJAN = "OldTrojanPass123456"
+NEW_TROJAN = "NewTrojanPass123456"
 UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+TOKEN_RE = r"[A-Za-z0-9]{32}"
 # Canned /status JSON mirroring a real three-server merge (DD 3/3,
 # CC 3 nodes with 2 selected, Oracle 4/4) — the menu's status view
 # and --format-status must render it as Chinese, like the web page.
@@ -69,7 +73,8 @@ def main():
         os.makedirs(fakebin)
         with open(os.path.join(fakebin, "systemctl"), "w") as f:
             f.write("#!/bin/bash\necho \"systemctl $@\" >> %s/systemctl.log\n"
-                    "exit 0\n" % tmp)
+                    "if [ -f %s/systemctl-fail ]; then exit 1; fi\n"
+                    "exit 0\n" % (tmp, tmp))
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\necho \"$@\" >> %s/curl.log\n"
                     "echo '%s'\n"
@@ -94,18 +99,19 @@ def main():
         register_path = os.path.join(tmp, "register.sh")
 
         # Fake sing-box installer: only the function interface
-        # rotate_uuid sources (load/save env, make_uuid, write_inbound,
-        # write_nginx_conf, start_nginx_safe, check_config, svc,
-        # sync_firewall, export_list), with every call logged so the
-        # test can see what the menu did. It ends with a real
-        # `main "$@"` line: if menu.sh failed to strip it, sourcing
-        # would run main and the log would show MAIN RAN.
+        # rotate_all sources (load/save env, make_uuid, make_password,
+        # write_inbound, write_nginx_conf, start_nginx_safe,
+        # check_config, svc, sync_firewall, export_list), with every
+        # call logged so the test can see what the menu did. It ends
+        # with a real `main "$@"` line: if menu.sh failed to strip
+        # it, sourcing would run main and the log would show MAIN RAN.
         installer_src = """#!/bin/bash
 TMP="@@TMP@@"
 ENV="@@ENV@@"
 load_install_env() { . "$ENV"; SELECTED_IDX=(0 7 8); PORT_FOR=([0]=20001 [7]=20002 [8]=20003); return 0; }
 make_uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"; }
-save_install_env() { sed -i "s/^WIZ_UUID=.*/WIZ_UUID='$WIZ_UUID'/" "$ENV"; echo "save_install_env $WIZ_UUID" >> "$TMP/save.log"; }
+make_password() { echo "@@NEWTROJAN@@"; }
+save_install_env() { sed -i "s/^WIZ_UUID=.*/WIZ_UUID='$WIZ_UUID'/" "$ENV"; sed -i "s/^TROJAN_PASSWORD=.*/TROJAN_PASSWORD='$TROJAN_PASSWORD'/" "$ENV"; echo "save_install_env $WIZ_UUID $TROJAN_PASSWORD" >> "$TMP/save.log"; }
 write_inbound() { echo "$1 $2 $3 $4" >> "$TMP/write-inbound.log"; }
 write_nginx_conf() { echo "write_nginx_conf" >> "$TMP/nginx-conf.log"; return 0; }
 start_nginx_safe() { echo "start_nginx_safe" >> "$TMP/nginx-conf.log"; return 0; }
@@ -115,7 +121,7 @@ sync_firewall() { echo "sync_firewall" >> "$TMP/svc.log"; return 0; }
 export_list() { touch "$TMP/export-list.ran"; echo "export_list" >> "$TMP/export.log"; return 0; }
 main() { echo "MAIN RAN" >> "$TMP/main.log"; }
 main "$@"
-""".replace("@@TMP@@", tmp).replace("@@ENV@@", env_path)
+""".replace("@@TMP@@", tmp).replace("@@ENV@@", env_path).replace("@@NEWTROJAN@@", NEW_TROJAN)
         with open(installer_path, "w") as f:
             f.write(installer_src)
         os.chmod(installer_path, 0o755)
@@ -131,11 +137,12 @@ main "$@"
         def seed_env():
             with open(env_path, "w") as f:
                 f.write("WIZ_UUID='%s'\n"
+                        "TROJAN_PASSWORD='%s'\n"
                         "WIZ_NODE_NAME='<J>'\n"
                         "WIZ_SUBSCRIBE='yes'\n"
                         "WIZ_ARGO_DOMAIN=test.example.com\n"
                         "WIZ_SERVER_ADDR=203.0.113.59\n"
-                        "WIZ_NGINX_PORT=35410\n" % OLD_UUID)
+                        "WIZ_NGINX_PORT=35410\n" % (OLD_UUID, OLD_TROJAN))
 
         def seed_config():
             with open(conf_path, "w") as f:
@@ -163,14 +170,21 @@ main "$@"
                                   input=stdin_text, capture_output=True,
                                   text=True, env=env, timeout=60)
 
-        def env_uuid():
+        def env_val(key):
             with open(env_path) as f:
                 for ln in f:
-                    if ln.startswith("WIZ_UUID="):
+                    if ln.startswith(key + "="):
                         return ln.strip().split("=", 1)[1].strip("'\"")
             return ""
 
-        # --- 1. rotate UUID, then exit
+        def env_uuid():
+            return env_val("WIZ_UUID")
+
+        def cfg_token():
+            with open(conf_path) as f:
+                return json.load(f).get("token")
+
+        # --- 1. rotate all credentials, then exit
         seed_env()
         seed_config()
         out = run_menu("1\n0\n")
@@ -181,11 +195,19 @@ main "$@"
         check("install.env UUID changed to a new valid UUID",
               re.fullmatch(UUID_RE, new_uuid) is not None
               and new_uuid != OLD_UUID, new_uuid)
+        new_trojan = env_val("TROJAN_PASSWORD")
+        check("install.env Trojan password changed to the new one",
+              new_trojan == NEW_TROJAN and new_trojan != OLD_TROJAN,
+              new_trojan)
         with open(conf_path) as f:
             cfg = json.load(f)
-        check("merger config token and register token untouched",
-              cfg.get("token") == OLD_TOKEN
-              and cfg.get("register_token") == REGISTER_TOKEN, str(cfg))
+        new_token = cfg.get("token")
+        check("merger config token rotated to a new 32-char token",
+              re.fullmatch(TOKEN_RE, new_token or "") is not None
+              and new_token != OLD_TOKEN
+              and new_token != REGISTER_TOKEN, str(new_token))
+        check("merger config register token untouched",
+              cfg.get("register_token") == REGISTER_TOKEN, str(cfg))
         check("other config fields preserved",
               cfg.get("sources") == [{"url": "https://example.com/x/sub",
                                       "name": "Keep"}]
@@ -203,28 +225,38 @@ main "$@"
         check("subscription regenerated (export_list ran)",
               os.path.exists(os.path.join(tmp, "export-list.ran")),
               read_log("export.log"))
-        check("merger nginx re-applied with the UNCHANGED token + register token",
-              OLD_TOKEN in read_log("nginx.log")
-              and REGISTER_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
+        check("merger nginx re-applied with the NEW token + register token",
+              new_token in read_log("nginx.log")
+              and REGISTER_TOKEN in read_log("nginx.log")
+              and OLD_TOKEN not in read_log("nginx.log"),
+              read_log("nginx.log"))
+        check("merger service restarted for the new token",
+              "restart sub-merge.service" in read_log("systemctl.log"),
+              read_log("systemctl.log"))
         check("agent re-registered with the new UUID",
               ("register %s" % new_uuid) in read_log("register.log"),
               read_log("register.log"))
-        check("old and new UUID printed",
+        check("old and new UUID printed, Trojan rotation noted (no password value)",
               ("旧 UUID: %s" % OLD_UUID) in text
-              and ("新 UUID: %s" % new_uuid) in text, text[-2000:])
+              and ("新 UUID: %s" % new_uuid) in text
+              and "Trojan 密码：已轮换" in text
+              and NEW_TROJAN not in text and OLD_TROJAN not in text,
+              text[-2000:])
         check("rotation steps reported ok",
               "正在重写节点配置... ok" in text
               and "正在重启 sing-box... ok" in text
+              and "正在重启合并服务... ok" in text
               and "正在重新刷 nginx 转发... ok" in text
               and "正在重新上报... ok" in text, text[-2000:])
-        check("unchanged merged link printed (same token)",
-              ("总链接没变：https://test.example.com/%s/sub" % OLD_TOKEN) in text
-              and "#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" in text,
+        check("NEW merged link printed (new token, old token gone)",
+              ("新总链接：https://test.example.com/%s/sub" % new_token) in text
+              and "#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" in text
+              and OLD_TOKEN not in text,
               text[-2000:])
-        check("terminal QR printed under the unchanged link",
+        check("terminal QR printed under the new link",
               "扫码添加订阅" in text and "\x1b[30;107m" in text, text[-500:])
-        check("old-nodes-timeout note printed",
-              "旧节点会超时连不上" in text, text[-2000:])
+        check("old-link-and-nodes-dead note printed",
+              "旧链接、旧节点全部失效" in text, text[-2000:])
         check("installer main line was stripped (main never ran)",
               "MAIN RAN" not in read_log("main.log"), read_log("main.log"))
 
@@ -248,18 +280,23 @@ main "$@"
               and read_log("register.log") == before, text[-2000:])
 
         # --- 4. rotate with a failing config check: error, no re-register,
-        # but the merger nginx locations are still restored
+        # no token rotation, no merger restart, but the merger nginx
+        # locations are still restored
         seed_env()
         seed_config()
         open(os.path.join(tmp, "check-fail"), "w").close()
         before_ngx = read_log("nginx.log")
+        before_sys = read_log("systemctl.log")
         out = run_menu("1\n0\n")
         text = out.stdout + out.stderr
         check("failing config check aborts the rotation without re-registering",
-              ("配置检查失败" in text or "UUID 轮换失败" in text)
+              ("配置检查失败" in text or "节点凭证轮换失败" in text)
               and out.returncode == 0
               and "register %s" % env_uuid() not in read_log("register.log"),
               text[-2000:])
+        check("failing config check leaves the token and merger untouched",
+              cfg_token() == OLD_TOKEN
+              and read_log("systemctl.log") == before_sys, read_log("systemctl.log"))
         check("merger nginx restored even on rotation failure",
               len(read_log("nginx.log")) > len(before_ngx)
               and OLD_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
@@ -279,6 +316,7 @@ main "$@"
                 os.unlink(p)
         before_reg = read_log("register.log")
         before_ngx = read_log("nginx.log")
+        before_sys = read_log("systemctl.log")
         open(os.path.join(tmp, "svc-fail"), "w").close()
         out = run_menu("1\n0\n")
         text = out.stdout + out.stderr
@@ -287,10 +325,38 @@ main "$@"
               and not os.path.exists(os.path.join(tmp, "export-list.ran"))
               and read_log("register.log") == before_reg,
               text[-2000:])
+        check("failing restart leaves the token and merger untouched",
+              cfg_token() == OLD_TOKEN
+              and read_log("systemctl.log") == before_sys, read_log("systemctl.log"))
         check("merger nginx restored even on restart failure",
               len(read_log("nginx.log")) > len(before_ngx)
               and OLD_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
         os.unlink(os.path.join(tmp, "svc-fail"))
+
+        # --- 4c. rotate with a failing merger restart: the node
+        # credentials are already new (phase A succeeded), but the
+        # token is reverted to the old one so the running merger and
+        # the nginx locations agree; the old link then serves the
+        # new nodes and the failure is reported, not hidden.
+        seed_env()
+        seed_config()
+        before_ngx = read_log("nginx.log")
+        open(os.path.join(tmp, "systemctl-fail"), "w").close()
+        out = run_menu("1\n0\n")
+        text = out.stdout + out.stderr
+        check("failing merger restart reverts the token, keeps the new node credentials",
+              "订阅密码没换成" in text
+              and cfg_token() == OLD_TOKEN
+              and env_uuid() != OLD_UUID
+              and env_val("TROJAN_PASSWORD") == NEW_TROJAN,
+              text[-2000:] + "\n" + str(cfg_token()))
+        check("merger nginx restored with the old token after revert",
+              len(read_log("nginx.log")) > len(before_ngx)
+              and OLD_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
+        check("agent still re-registered after the token revert",
+              ("register %s" % env_uuid()) in read_log("register.log"),
+              read_log("register.log"))
+        os.unlink(os.path.join(tmp, "systemctl-fail"))
 
         # --- 5. status, then exit: Chinese like the web page, not JSON
         seed_config()
@@ -342,13 +408,14 @@ main "$@"
         text = out.stdout + out.stderr
         check("invalid choice rejected, menu survives",
               "没有这个选项" in text and out.returncode == 0, text[-2000:])
-        check("menu option lines are bold yellow, option 1 is 换UUID",
+        check("menu option lines are bold yellow, option 1 is 换全部凭证",
               all(any(ln.startswith("\x1b[1;33m") and ln.endswith("\x1b[0m")
                       and frag in ln for ln in text.splitlines())
-                  for frag in ("1. 换UUID", "2. 查看合并状态", "0. 退出")),
+                  for frag in ("1. 换全部凭证", "2. 查看合并状态", "0. 退出")),
               text[-2000:])
-        check("no 换订阅密码 left in the menu",
-              "换订阅密码" not in text, text[-2000:])
+        check("old option labels gone (no 换UUID / 换订阅密码 option)",
+              "1. 换UUID" not in text and "1. 换订阅密码" not in text,
+              text[-2000:])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("menu: %d passed, %d failed" % (passed, failed))

@@ -159,7 +159,7 @@ def main():
                   if os.path.islink("/usr/local/bin/sub") else None,
                   os.path.lexists("/usr/local/bin/sub-merge")))
         check("install output mentions the menu shortcut",
-              "敲 sub " in text and "换UUID" in text, text[-2000:])
+              "敲 sub " in text and "换全部凭证" in text, text[-2000:])
     finally:
         shutil.rmtree("/etc/sub-merge", ignore_errors=True)
         shutil.rmtree("/opt/sub-merge", ignore_errors=True)
