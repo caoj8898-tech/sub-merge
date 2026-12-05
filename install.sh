@@ -192,7 +192,7 @@ echo -e "\033[1;32m== 在其他服务器上装 agent（复制下面这行，粘�
 # agent secret: it is only ever printed in this terminal, never in
 # a client link, a web page or a public repo.
 echo -e "\033[1;33mrm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC\033[0m"
-echo "（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）"
-echo "各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。"
-echo "查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status"
-echo "管理菜单：在合并服务这台机器上敲 sub 就能换订阅密码、看合并状态。"
+echo -e "\033[1;32m（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）\033[0m"
+echo -e "\033[1;32m各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。\033[0m"
+echo -e "\033[1;32m查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status\033[0m"
+echo -e "\033[1;32m管理菜单：在合并服务这台机器上敲 sub 就能换订阅密码、看合并状态。\033[0m"

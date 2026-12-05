@@ -130,6 +130,12 @@ def main():
               and "Servers report every 5 minutes" not in text
               and "Check what is registered" not in text,
               text[-2000:])
+        check("the four note lines are bold green",
+              all(any(ln.startswith("\x1b[1;32m") and ln.endswith("\x1b[0m")
+                      and frag in ln for ln in text.splitlines())
+                  for frag in ("这行是给 CC 的", "各服务器每 5 分钟上报一次",
+                               "查看已注册的服务器", "管理菜单")),
+              text[-2000:])
         check("output explains the Oracle variant",
               "--name Oracle" in text, text[-2000:])
         check("no placeholder survives in the output",
