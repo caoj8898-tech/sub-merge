@@ -167,7 +167,9 @@ if [ "$DO_REGISTER_SELF" = "1" ]; then
 fi
 
 echo ""
-echo "== 在其他服务器上装 agent（复制下面这行，粘贴到 CC / Oracle 上就能跑）=="
+# v3.2 (2026-12-05, user request): the command prints in bold yellow
+# like the SAVE THESE block above, and the notes below it are Chinese.
+echo -e "\033[1;33m== 在其他服务器上装 agent（复制下面这行，粘贴到 CC / Oracle 上就能跑）==\033[0m"
 # v3.2 (2026-12-05, user request): print the agent install as a
 # COMPLETE one-liner — download + merger URL + register token
 # already filled in, nothing left to type or replace by hand.
@@ -176,7 +178,7 @@ echo "== 在其他服务器上装 agent（复制下面这行，粘贴到 CC / Or
 # (a placeholder was once pasted literally). The token here is the
 # agent secret: it is only ever printed in this terminal, never in
 # a client link, a web page or a public repo.
-echo "rm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC"
+echo -e "\033[1;33mrm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC\033[0m"
 echo "（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）"
-echo "Servers report every 5 minutes; a tunnel-domain change needs no edit here."
-echo "Check what is registered: curl -fsS $MERGER_HOST/${TOKEN}/status"
+echo "各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。"
+echo "查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status"

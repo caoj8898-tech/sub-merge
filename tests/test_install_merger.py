@@ -22,6 +22,7 @@ Usage: python3 tests/test_install_merger.py
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,23 +92,35 @@ def main():
         text = out.stdout + out.stderr
         check("install.sh exits 0", out.returncode == 0, text[-2000:])
 
-        # The printed agent line, complete on ONE line.
+        # The printed agent line, complete on ONE line. It is wrapped
+        # in bold yellow (\x1b[1;33m ... \x1b[0m) like the SAVE THESE
+        # block, so strip ANSI codes before checking its content.
         agent_lines = [ln for ln in text.splitlines()
                        if "bash agent/install-agent.sh" in ln]
         check("exactly one agent install line is printed",
               len(agent_lines) == 1, text[-2000:])
         line = agent_lines[0] if agent_lines else ""
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
         check("agent line is the full one-liner (download + install)",
-              line.startswith("rm -rf /tmp/sub-merge-main && curl -fsSL "
+              plain.startswith("rm -rf /tmp/sub-merge-main && curl -fsSL "
                               "https://github.com/caoj8898-tech/sub-merge/archive/"
                               "refs/heads/main.tar.gz | tar xz -C /tmp && "
                               "cd /tmp/sub-merge-main && "
                               "bash agent/install-agent.sh"),
               line)
         check("agent line carries the real merger URL + register token + --name CC",
-              "--merger-url http" in line
-              and ("--register-token %s --name CC" % REGISTER_TOKEN) in line,
+              "--merger-url http" in plain
+              and ("--register-token %s --name CC" % REGISTER_TOKEN) in plain,
               line)
+        check("agent line is bold yellow like the SAVE THESE block",
+              line.startswith("\x1b[1;33m") and line.endswith("\x1b[0m"),
+              line)
+        check("notes below the command are Chinese, not English",
+              "各服务器每 5 分钟上报一次" in text
+              and "查看已注册的服务器" in text
+              and "Servers report every 5 minutes" not in text
+              and "Check what is registered" not in text,
+              text[-2000:])
         check("output explains the Oracle variant",
               "--name Oracle" in text, text[-2000:])
         check("no placeholder survives in the output",
