@@ -76,8 +76,13 @@ agent 会立刻上报一次，之后每 5 分钟自动上报一次
 把 `install.env` 里的 `WIZ_SUBSCRIBE` 改成 `yes`，再用本机
 sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `start_nginx_safe` 重新生成订阅文件和 nginx 配置、启动 nginx，
-然后才上报。以前那版会直接报错让你先去 `cj` 菜单 6 里开订阅，
-现在一条命令就够了；自动开启失败时才会提示你手动去开。
+然后才上报。订阅已经开着的服务器也一样：每次装 agent 都会先
+按当前 `install.env` 重建一遍订阅文件和 nginx 配置再上报——
+如果 nginx 配置是旧的（比如按旧 UUID 写的，新的
+`/<UUID>/sub/v2rayn` 只返回 "sing-box subscription server"、
+合并器校验拉到空订阅），这一步就把它修好。以前那版会直接
+报错让你先去 `cj` 菜单 6 里开订阅，现在一条命令就够了；
+自动开启失败时才会提示你手动去开。
 
 ### 3. 以后加服务器 / 换服务器
 

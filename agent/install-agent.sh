@@ -57,20 +57,31 @@ cp "$DIR/sub-merge-agent.service" /etc/systemd/system/sub-merge-agent.service
 cp "$DIR/sub-merge-agent.timer" /etc/systemd/system/sub-merge-agent.timer
 systemctl daemon-reload
 systemctl enable --now sub-merge-agent.timer
+# Rebuild this server's subscription files + nginx config with the
+# installed sing-box script's own functions (export_list /
+# write_nginx_conf / start_nginx_safe). Sourcing the installer whole
+# would open its interactive menu, so copy it first and strip its
+# final `main "$@"` line. This is what menu 6 开启订阅 does, plus a
+# fresh export_list — it repairs a stale nginx config (e.g. written
+# for an old UUID, so the current /<UUID>/sub/v2rayn answers only
+# "sing-box subscription server" and the merger verifies an empty
+# subscription). Idempotent: safe to run on every agent install.
+refresh_singbox_sub() {
+  local installer="/etc/sing-box/installer.sh" copy="/tmp/sub-merge-sb-copy.sh"
+  [ -f "$installer" ] || {
+    echo "ERROR: 找不到 sing-box 安装脚本 $installer，无法同步订阅配置。"; return 1; }
+  cp "$installer" "$copy" || { echo "ERROR: 复制安装脚本失败。"; return 1; }
+  sed -i '/^main "\$@"$/d' "$copy"
+  bash -c 'source "$1"; set +e; load_install_env || exit 1; export_list >/dev/null 2>&1; write_nginx_conf || exit 1; start_nginx_safe || exit 1' _ "$copy"
+  local rc=$?
+  rm -f "$copy"
+  return $rc
+}
+
 # Auto-enable this server's subscription (v3.0, 2026-12-05): the agent
 # cannot report a subscription that does not exist, and making the user
 # go into `cj` menu 6 first is an extra step they should not need.
-# The installed sing-box script already knows how to do this
-# (menu 6 开启订阅 = WIZ_SUBSCRIBE=yes + export_list + write_nginx_conf
-# + start_nginx_safe), so reuse ITS functions instead of reimplementing
-# them: copy the installed installer, strip its final `main "$@"` line
-# (sourcing it whole would open the interactive menu), source the copy
-# and call the same three functions. Returns 0 when the subscription
-# URL is being served afterwards (checked by build-url).
 enable_subscription() {
-  local installer="/etc/sing-box/installer.sh" copy="/tmp/sub-merge-sb-copy.sh"
-  [ -f "$installer" ] || {
-    echo "ERROR: 找不到 sing-box 安装脚本 $installer，无法自动开启订阅。"; return 1; }
   if grep -q '^WIZ_SUBSCRIBE=' /etc/sing-box/install.env 2>/dev/null; then
     sed -i -E "s/^WIZ_SUBSCRIBE=.*/WIZ_SUBSCRIBE='yes'/" /etc/sing-box/install.env
   else
@@ -78,12 +89,7 @@ enable_subscription() {
   fi
   grep -q "^WIZ_SUBSCRIBE='yes'" /etc/sing-box/install.env || {
     echo "ERROR: 写 /etc/sing-box/install.env 失败。"; return 1; }
-  cp "$installer" "$copy" || { echo "ERROR: 复制安装脚本失败。"; return 1; }
-  sed -i '/^main "\$@"$/d' "$copy"
-  bash -c 'source "$1"; set +e; load_install_env || exit 1; export_list >/dev/null 2>&1; write_nginx_conf || exit 1; start_nginx_safe || exit 1' _ "$copy"
-  local rc=$?
-  rm -f "$copy"
-  return $rc
+  refresh_singbox_sub
 }
 
 echo ""
@@ -97,6 +103,13 @@ if [ "$_sub" = "no" ]; then
     exit 1
   fi
   echo "订阅已开启，继续安装 agent…"
+else
+  # Subscription is on, but the nginx config / subscription files may
+  # be stale (old UUID, old tunnel port): rebuild them from the
+  # current install.env before registering, so the merger's
+  # verification fetch actually finds nodes.
+  echo "正在同步本机订阅文件和 nginx 配置…"
+  refresh_singbox_sub || echo "WARNING: 同步订阅配置失败，继续尝试注册（注册失败的话会显示原因）。"
 fi
 SB_INSTALL_ENV=/etc/sing-box/install.env bash /opt/sub-merge-agent/register.sh build-url
 echo ""
