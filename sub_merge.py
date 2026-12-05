@@ -56,6 +56,7 @@ Run:  python3 sub_merge.py --config config.json
 Config: see config.example.json. Never commit a config with real URLs.
 """
 import base64
+import html
 import json
 import os
 import re
@@ -652,29 +653,58 @@ def make_handler(merger, token, register_token):
                 b64, plain, stats = merger.merged()
                 total = len([ln for ln in plain.splitlines() if ln.strip()])
                 rows = "".join(
-                    "<li>[%s] %s: %s</li>" % (
-                        s["prefix"], s["name"],
-                        ("%d nodes" % s["count"]) if s["ok"]
-                        else ("FAILED: %s" % (s["error"] or "?")))
+                    "<li>[%s] %s：%s</li>" % (
+                        html.escape(s["prefix"]), html.escape(s["name"]),
+                        ("%d 个节点" % s["count"]) if s["ok"]
+                        else ("失败：%s" % html.escape(s["error"] or "?")))
                     for s in stats)
-                html = (
+                page = (
                     "<html><head><meta charset=utf-8><title>sub-merge %s</title></head>"
-                    "<body><h1>sub-merge %s</h1>"
-                    "<p>Total merged nodes: <b>%d</b></p><ul>%s</ul>"
-                    "<p>Fetch the merged subscription at "
-                    "<code>/&lt;token&gt;/sub</code> (base64) or "
-                    "<code>/&lt;token&gt;/sub.txt</code> (plain text).</p>"
-                    "</body></html>" % (VERSION, VERSION, total, rows))
-                self._send(200, html, "text/html; charset=utf-8")
+                    "<body><h1>sub-merge 合并订阅</h1>"
+                    "<p>合并节点总数：<b>%d</b></p><ul>%s</ul>"
+                    "<p>在客户端里添加合并订阅：<code>/&lt;TOKEN&gt;/sub</code>（base64）"
+                    "或 <code>/&lt;TOKEN&gt;/sub.txt</code>（明文，一行一个节点）。</p>"
+                    "</body></html>" % (VERSION, total, rows))
+                self._send(200, page, "text/html; charset=utf-8")
                 return
             parts = [p for p in path.split("/") if p]
             if len(parts) == 2 and parts[0] == token and parts[1] in ("sub", "sub.txt", "status"):
                 if parts[1] == "status":
                     b64, plain, stats = merger.merged()
-                    self._send(200, json.dumps(
-                        {"version": VERSION, "total": len(plain.splitlines()),
-                         "sources": stats}, ensure_ascii=False, indent=2),
-                        "application/json; charset=utf-8")
+                    total = len([ln for ln in plain.splitlines() if ln.strip()])
+                    # 浏览器打开显示中文页面；curl / 程序请求仍返回 JSON，
+                    # 这样已有的测试和脚本不受影响。
+                    if "text/html" in (self.headers.get("Accept") or ""):
+                        if stats:
+                            rows = "".join(
+                                "<li>[%s] %s：%s%s</li>" % (
+                                    html.escape(s["prefix"]),
+                                    html.escape(s["name"]),
+                                    ("%d 个节点" % s["count"]) if s["ok"]
+                                    else ("失败：%s" % html.escape(s["error"] or "?")),
+                                    ("，上次上报 %d 秒前" % s["last_seen_age"])
+                                    if s.get("last_seen_age") is not None else "")
+                                for s in stats)
+                            body = "<ul>%s</ul>" % rows
+                        else:
+                            body = ("<p style='color:red'>还没有服务器注册进来，"
+                                    "所以合并订阅是空的。请在合并器那台服务器上重新跑一遍"
+                                    "一键安装（会自动注册本机），再在 CC、Oracle 等服务器上"
+                                    "装 agent，5 分钟内就会出现在这里。</p>")
+                        page = (
+                            "<html><head><meta charset=utf-8>"
+                            "<title>sub-merge 状态</title></head><body>"
+                            "<h1>sub-merge 合并订阅状态</h1>"
+                            "<p>版本：%s</p>"
+                            "<p>合并节点总数：<b>%d</b></p>"
+                            "<p>已注册服务器：<b>%d</b> 台</p>%s"
+                            "</body></html>" % (VERSION, total, len(stats), body))
+                        self._send(200, page, "text/html; charset=utf-8")
+                    else:
+                        self._send(200, json.dumps(
+                            {"version": VERSION, "total": total,
+                             "sources": stats}, ensure_ascii=False, indent=2),
+                            "application/json; charset=utf-8")
                 elif parts[1] == "sub.txt":
                     _, plain, _ = merger.merged()
                     self._send(200, plain, "text/plain; charset=utf-8")
