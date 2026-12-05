@@ -323,6 +323,85 @@ def main():
                 os.unlink(sock_path)
             except OSError:
                 pass
+
+        # 13. Local pre-check passes when the local subscription serves
+        # nodes: register proceeds to the merger as before.
+        with open(env_path, "w") as f:
+            f.write('WIZ_UUID=dddddddd-1111-2222-3333-444444444444\n'
+                    'WIZ_SUBSCRIBE=yes\nWIZ_ARGO=no\n'
+                    'WIZ_SERVER_ADDR=127.0.0.1\nWIZ_NGINX_PORT=26301\n')
+        conf13 = os.path.join(tmp, "agent-13.conf")
+        with open(conf13, "w") as f:
+            f.write('MERGER_URL="http://127.0.0.1:26300"\n'
+                    'REGISTER_TOKEN="register-secret-87654321"\n'
+                    'NAME="LocalOK"\nPREFIX=""\n')
+        out = subprocess.run(["bash", os.path.join(ROOT, "agent/register.sh")],
+                             capture_output=True, text=True,
+                             env={**os.environ, "SB_INSTALL_ENV": env_path,
+                                  "AGENT_CONF": conf13})
+        check("agent register with healthy local subscription -> ok",
+              out.returncode == 0 and "registered" in out.stdout,
+              out.stdout + out.stderr)
+
+        # 14. Local pre-check fails when the local subscription is empty
+        # (mock 26303 serves nothing): register must fail LOCALLY with
+        # a local-subscription message and never POST to the merger.
+        with open(env_path, "w") as f:
+            f.write('WIZ_UUID=cccccccc-1111-2222-3333-444444444444\n'
+                    'WIZ_SUBSCRIBE=yes\nWIZ_ARGO=no\n'
+                    'WIZ_SERVER_ADDR=127.0.0.1\nWIZ_NGINX_PORT=26303\n')
+        out = subprocess.run(["bash", os.path.join(ROOT, "agent/register.sh")],
+                             capture_output=True, text=True,
+                             env={**os.environ, "SB_INSTALL_ENV": env_path,
+                                  "AGENT_CONF": conf13})
+        check("agent register with empty local subscription -> fails locally",
+              out.returncode != 0 and "本机订阅是空的" in out.stdout + out.stderr,
+              out.stdout + out.stderr)
+        reg_data = json.load(open(reg_path))
+        check("empty local subscription never reached the merger",
+              not any(e.get("server_id") == "uuid:cccccccc-1111-2222-3333-444444444444"
+                      for e in reg_data["sources"]), reg_data)
+
+        # 15. Bare-subscription fallback: this server's /sub/v2rayn
+        # answers only the sing-box root text, but bare /sub serves
+        # nodes — the agent reports the bare URL instead.
+        class BareH(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.path.endswith("/sub/v2rayn"):
+                    body = b"sing-box subscription server\n"
+                else:
+                    body = b64("\n".join(MOCK_LINKS[26301]) + "\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        bare_srv = ThreadingHTTPServer(("127.0.0.1", 26307), BareH)
+        threading.Thread(target=bare_srv.serve_forever, daemon=True).start()
+        with open(env_path, "w") as f:
+            f.write('WIZ_UUID=bbbbbbbb-1111-2222-3333-444444444444\n'
+                    'WIZ_SUBSCRIBE=yes\nWIZ_ARGO=no\n'
+                    'WIZ_SERVER_ADDR=127.0.0.1\nWIZ_NGINX_PORT=26307\n')
+        conf15 = os.path.join(tmp, "agent-15.conf")
+        with open(conf15, "w") as f:
+            f.write('MERGER_URL="http://127.0.0.1:26300"\n'
+                    'REGISTER_TOKEN="register-secret-87654321"\n'
+                    'NAME="Bare"\nPREFIX=""\n')
+        out = subprocess.run(["bash", os.path.join(ROOT, "agent/register.sh")],
+                             capture_output=True, text=True,
+                             env={**os.environ, "SB_INSTALL_ENV": env_path,
+                                  "AGENT_CONF": conf15})
+        check("agent register with bare-only local subscription -> ok",
+              out.returncode == 0 and "改报" in out.stdout,
+              out.stdout + out.stderr)
+        reg_data = json.load(open(reg_path))
+        bare = [e for e in reg_data["sources"]
+                if e.get("server_id") == "uuid:bbbbbbbb-1111-2222-3333-444444444444"]
+        check("bare fallback reports the bare /sub URL",
+              len(bare) == 1 and bare[0]["url"].endswith("/sub")
+              and "/sub/v2rayn" not in bare[0]["url"], bare)
+        bare_srv.shutdown()
     finally:
         proc.terminate()
         try:

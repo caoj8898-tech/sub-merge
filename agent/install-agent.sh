@@ -38,11 +38,21 @@ cp "$DIR/register.sh" /opt/sub-merge-agent/register.sh
 chmod +x /opt/sub-merge-agent/register.sh
 # Keep an existing NAME/PREFIX when re-running without them.
 # (CLI values win over the saved ones.)
+# BUGFIX (2026-12-05): sourcing the old conf below used to overwrite
+# MERGER_URL and REGISTER_TOKEN too, so a re-run with corrected
+# --merger-url / --register-token silently kept the OLD (possibly
+# broken) values — on DD this kept a bad merger URL and every register
+# failed with curl (3) "Bad hostname" no matter how often the install
+# was re-run with the right args. CLI / prompt values must win for
+# ALL four values; the old conf only supplies NAME/PREFIX defaults.
+_cli_merger_url="$MERGER_URL"; _cli_register_token="$REGISTER_TOKEN"
 _cli_name="$NAME"; _cli_prefix="$PREFIX"
 if [ -f /etc/sub-merge-agent.conf ]; then
   # shellcheck disable=SC1091
   . /etc/sub-merge-agent.conf
 fi
+MERGER_URL="${_cli_merger_url:-$MERGER_URL}"
+REGISTER_TOKEN="${_cli_register_token:-$REGISTER_TOKEN}"
 NAME="${_cli_name:-$NAME}"; PREFIX="${_cli_prefix:-$PREFIX}"
 cat > /etc/sub-merge-agent.conf <<EOF
 # sub-merge agent config — created by install-agent.sh. The register token
@@ -53,6 +63,7 @@ NAME="$NAME"
 PREFIX="$PREFIX"
 EOF
 chmod 600 /etc/sub-merge-agent.conf
+echo "agent 配置已保存：merger=$MERGER_URL name=${NAME:-（自动）}"
 cp "$DIR/sub-merge-agent.service" /etc/systemd/system/sub-merge-agent.service
 cp "$DIR/sub-merge-agent.timer" /etc/systemd/system/sub-merge-agent.timer
 systemctl daemon-reload

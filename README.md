@@ -253,6 +253,7 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `tests/test_qr.py` — 二维码测试（纯标准库 QR 编码，zbar 真扫解码）
 - `tests/test_v2.py` — v2.0 测试（前缀推导、重名、Unix socket、TCP 自动选口）
 - `tests/test_v3.py` — v3.0 测试（注册/错密码/坏链接/换域名/过期/注销/agent 拼链接）
+- `tests/test_install_agent.py` — agent 安装测试（旧配置里的坏值不能覆盖新命令行参数）
 
 ## 测试结果（本地模拟，2026-12-05）
 
@@ -261,13 +262,17 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `python3 tests/test_qr.py`：**16/16 通过**（zbar 真扫解码，合并链接
   58 字符、100 字符、临时隧道长域名、带 `#合并订阅` 的 95 字符链接都通过）。
 - `python3 tests/test_v2.py`：**22/22 通过**。
-- `python3 tests/test_v3.py`：**24/24 通过**。
+- `python3 tests/test_v3.py`：**29/29 通过**。
   注册有效源、错上报密码 403、坏链接 400、空订阅拒绝、同一 UUID
   换域名原地更新不重复、未命名源自动得 `[0.1]` 前缀、注销、15 分钟
   没上报自动掉线但状态页可见、agent 从假 install.env 拼出隧道域名
   链接和 IPv6 直连链接、agent 上报时 sing-box 文本冒充 200 必须失败、
   真合并服务返回 `{"ok": true}` 才算注册成功、本机 agent 走 Unix
-  socket 上报（公网地址故意写错也照样成功）。
+  socket 上报（公网地址故意写错也照样成功）、本机订阅正常时上报通过、
+  本机订阅是空的时本地失败且不联系合并服务、只提供裸订阅时改报裸地址。
+- `python3 tests/test_install_agent.py`：**7/7 通过**（旧配置里有坏的
+  合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
+  且首次上报成功）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
 - **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回
@@ -282,3 +287,18 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   3 个节点），再加 CC 和 Oracle 各自的节点数（每台实际拉到的节点数，
   以各台 `/sub/v2rayn` 为准），每台各挑一个节点测通，CC 换一次临时
   隧道域名看 5 分钟内是不是自动更新了。
+- **DD 实测续（2026-12-05 11:52）**：重跑 DD agent 安装后上报失败
+  `curl: (3) URL rejected: Bad hostname`，且没走 Unix socket。根因是
+  `install-agent.sh` 的一个 bug：读旧配置时把命令行给的
+  `--merger-url` / `--register-token` 也覆盖掉了，重装多少次都留着旧
+  的坏值。已修（命令行参数永远优先，安装后打印实际用的合并地址），
+  且 `register.sh` 上报前先自查本机订阅（只提供裸 `/sub` 时改报裸地址；
+  本机订阅是空的时直接本地失败、不怪合并服务；合并服务在本机但 socket
+  不在时明确警告；失败时打印实际走的通道和域名）。
+- **CC 实测（2026-12-05 11:41–11:52）**：CC 的订阅地址本机 curl 也只
+  返回 `sing-box subscription server`。已排除的猜想：UUID 对不上（对得上）、
+  配置没重载（`nginx -T` 里 UUID 有 11 处、重启过也没用）、订阅文件写坏
+  （`list.txt` 是 1152 字节的真节点 base64，11:40 刚生成）。剩下没验的：
+  请求没进这个 server 块（两个同端口 server 块 / `server_name`）、经过了
+  代理、或 iptables 转发——`register.sh` 现在先自查本机订阅，失败原因会
+  直接写出来，不用再一轮一轮猜。

@@ -75,13 +75,51 @@ json_escape() {
   printf '%s' "$s"
 }
 
+# Does this server's OWN subscription serve node links? Checks via
+# 127.0.0.1 on the local nginx port, so a broken local subscription is
+# reported as a LOCAL problem instead of blaming the merger.
+# $1 = path (e.g. /<uuid>/sub/v2rayn). Returns 0 = serves nodes,
+# 1 = checked and empty/broken, 2 = cannot check (no nginx port).
+local_sub_ok() {
+  local port tmp
+  port="$(get_env WIZ_NGINX_PORT)"
+  [ -n "$port" ] || return 2
+  tmp="$(mktemp)"
+  curl -fsS --max-time 10 "http://127.0.0.1:${port}$1" -o "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  if base64 -d "$tmp" 2>/dev/null | grep -q '://'; then rm -f "$tmp"; return 0; fi
+  if grep -q '://' "$tmp"; then rm -f "$tmp"; return 0; fi
+  rm -f "$tmp"; return 1
+}
+
 main() {
-  local url hostname payload code merger_host domain sock local_merger
+  local url hostname payload code merger_host domain sock local_merger via _uuid _rc
   [ -n "${MERGER_URL:-}" ] && [ -n "${REGISTER_TOKEN:-}" ] || {
     echo "sub-merge-agent: MERGER_URL / REGISTER_TOKEN not set in $AGENT_CONF" >&2
     exit 2
   }
   url="$(build_sub_url)" || exit 1
+  # Verify the LOCAL subscription first (2026-12-05, CC): if this
+  # server's own nginx serves nothing — or only sing-box's
+  # "sing-box subscription server" text — for the URL, the merger's
+  # verification fetch fails the same way. Say so plainly instead of
+  # blaming the merger's nginx locations. If only the bare /sub works
+  # (no /v2rayn format on this server), report the bare URL instead.
+  _uuid="$(get_env WIZ_UUID)"
+  if [ -n "$_uuid" ]; then
+    local_sub_ok "/${_uuid}/sub/v2rayn"; _rc=$?
+    if [ "$_rc" = "1" ]; then
+      if local_sub_ok "/${_uuid}/sub"; then
+        url="${url%/sub/v2rayn}/sub"
+        echo "sub-merge-agent: 本机只提供裸订阅地址，改报 $url"
+      else
+        echo "sub-merge-agent: 本机订阅是空的（127.0.0.1 上的 /${_uuid}/sub/v2rayn 和 /sub 都没有节点）—— 合并服务校验一定失败，不要怪合并服务。" >&2
+        echo "sub-merge-agent: 先修本机订阅：检查 /etc/sing-box/subscribe/list.txt 是否有节点，再重装 agent 同步 nginx 配置。" >&2
+        return 1
+      fi
+    fi
+    # _rc = 0: local subscription is fine. _rc = 2: no nginx port
+    # configured, cannot check — skip the check, do not block.
+  fi
   hostname="$(hostname 2>/dev/null || echo "")"
   payload="$(printf '{"url":"%s","name":"%s","prefix":"%s","hostname":"%s"}' \
     "$(json_escape "$url")" "$(json_escape "${NAME:-}")" \
@@ -95,6 +133,10 @@ main() {
   # is down. Detected by the merger URL naming this server's own
   # tunnel domain (or SUB_MERGE_SOCK set explicitly, for tests).
   merger_host="$(printf '%s' "$MERGER_URL" | sed -E 's|^https?://([^/:]+).*|\1|')"
+  if [ -z "$merger_host" ]; then
+    echo "sub-merge-agent: MERGER_URL 里没有域名：'$MERGER_URL' —— 检查 /etc/sub-merge-agent.conf，重装 agent 时确认 --merger-url 写对了。" >&2
+    return 1
+  fi
   domain="$(get_env WIZ_ARGO_DOMAIN)"
   sock="${SUB_MERGE_SOCK:-/run/sub-merge/sub-merge.sock}"
   local_merger=0
@@ -104,10 +146,16 @@ main() {
     elif [ -n "$merger_host" ] && [ -n "$domain" ] && [ "$merger_host" = "$domain" ]; then
       local_merger=1
     fi
+  elif [ -n "$domain" ] && [ "$merger_host" = "$domain" ]; then
+    # Same host, but the merger's socket is not there: the socket path
+    # cannot be used, so this falls back to the public URL — say so,
+    # or the next failure looks like a network problem.
+    echo "sub-merge-agent: WARNING: 合并服务就在本机，但 Unix socket $sock 不存在，改走公网地址上报（隧道断了就会失败）。检查合并服务是否在跑、监听地址是不是 socket。" >&2
   fi
   # The merger verifies the URL serves nodes before accepting it;
   # a 400 here means the URL is wrong (tunnel down / subscribe off).
   if [ "$local_merger" = "1" ]; then
+    via="Unix socket"
     echo "sub-merge-agent: merger is on this server, registering via its Unix socket"
     code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
       --max-time 10 --unix-socket "$sock" -X POST \
@@ -115,6 +163,7 @@ main() {
       -d "$payload" \
       "http://localhost/${REGISTER_TOKEN}/register" 2>/tmp/sub-merge-register.err || echo 000)"
   else
+    via="public URL ($merger_host)"
     code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
       --max-time 10 -X POST \
       -H 'Content-Type: application/json' \
@@ -131,7 +180,7 @@ main() {
   # which answers "sing-box subscription server" with HTTP 200 — the
   # old code called that "registered" and the server silently never
   # appeared in the merge. The merger always answers {"ok": true, ...}.
-  echo "sub-merge-agent: register failed (HTTP $code): $(cat /tmp/sub-merge-register.out 2>/dev/null)" >&2
+  echo "sub-merge-agent: register failed (HTTP $code) via $via: $(cat /tmp/sub-merge-register.out 2>/dev/null)" >&2
   if [ -s /tmp/sub-merge-register.err ]; then
     echo "sub-merge-agent: curl error: $(cat /tmp/sub-merge-register.err)" >&2
   fi
