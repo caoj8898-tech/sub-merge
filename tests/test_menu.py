@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """End-to-end test of menu.sh (v3.2 management menu).
 
-The menu runs on the merger host: 1 rotates the client TOKEN
-(register token untouched, service restarted, nginx re-applied,
-new merged link + the same terminal QR install.sh prints),
-2 shows /status via the Unix socket, 0 exits.
+The menu runs on the merger host: 1 rotates THIS host's sing-box
+node credential UUID (inbounds rewritten, sing-box reloaded,
+subscription + nginx regenerated, merger nginx re-applied, agent
+re-registered; the merged link does NOT change and the same
+terminal QR install.sh prints is shown), 2 shows /status via the
+Unix socket, 0 exits.
 
 The test runs the real menu.sh with a fake systemctl, fake curl,
-a fake nginx-apply.sh, a pre-seeded config and the REAL sub_merge.py
-(copied into the fake install dir, so the QR is the real encoder),
-all behind MENU_* env overrides — nothing touches a real install.
+a fake nginx-apply.sh, a fake sing-box installer (the function
+interface rotate_uuid sources), a fake agent register.sh, a
+pre-seeded config and the REAL sub_merge.py (copied into the fake
+install dir, so the QR is the real encoder), all behind MENU_*
+env overrides — nothing touches a real install.
 Usage: python3 tests/test_menu.py
 """
 import json
@@ -23,6 +27,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD_TOKEN = "tok-old-11111111"
 REGISTER_TOKEN = "reg-test-22222222"
+OLD_UUID = "11111111-2222-3333-4444-555555555555"
+UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # Canned /status JSON mirroring a real three-server merge (DD 3/3,
 # CC 3 nodes with 2 selected, Oracle 4/4) — the menu's status view
 # and --format-status must render it as Chinese, like the web page.
@@ -84,10 +90,52 @@ def main():
 
         conf_path = os.path.join(tmp, "config.json")
         env_path = os.path.join(tmp, "install.env")
-        with open(env_path, "w") as f:
-            f.write("WIZ_ARGO_DOMAIN=test.example.com\n"
-                    "WIZ_SERVER_ADDR=203.0.113.59\n"
-                    "WIZ_NGINX_PORT=35410\n")
+        installer_path = os.path.join(tmp, "installer.sh")
+        register_path = os.path.join(tmp, "register.sh")
+
+        # Fake sing-box installer: only the function interface
+        # rotate_uuid sources (load/save env, make_uuid, write_inbound,
+        # write_nginx_conf, start_nginx_safe, check_config, svc,
+        # sync_firewall, export_list), with every call logged so the
+        # test can see what the menu did. It ends with a real
+        # `main "$@"` line: if menu.sh failed to strip it, sourcing
+        # would run main and the log would show MAIN RAN.
+        installer_src = """#!/bin/bash
+TMP="@@TMP@@"
+ENV="@@ENV@@"
+load_install_env() { . "$ENV"; SELECTED_IDX=(0 7 8); PORT_FOR=([0]=20001 [7]=20002 [8]=20003); return 0; }
+make_uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"; }
+save_install_env() { sed -i "s/^WIZ_UUID=.*/WIZ_UUID='$WIZ_UUID'/" "$ENV"; echo "save_install_env $WIZ_UUID" >> "$TMP/save.log"; }
+write_inbound() { echo "$1 $2 $3 $4" >> "$TMP/write-inbound.log"; }
+write_nginx_conf() { echo "write_nginx_conf" >> "$TMP/nginx-conf.log"; return 0; }
+start_nginx_safe() { echo "start_nginx_safe" >> "$TMP/nginx-conf.log"; return 0; }
+check_config() { if [ -f "$TMP/check-fail" ]; then return 1; fi; return 0; }
+svc() { echo "svc $@" >> "$TMP/svc.log"; return 0; }
+sync_firewall() { echo "sync_firewall" >> "$TMP/svc.log"; return 0; }
+export_list() { touch "$TMP/export-list.ran"; echo "export_list" >> "$TMP/export.log"; return 0; }
+main() { echo "MAIN RAN" >> "$TMP/main.log"; }
+main "$@"
+""".replace("@@TMP@@", tmp).replace("@@ENV@@", env_path)
+        with open(installer_path, "w") as f:
+            f.write(installer_src)
+        os.chmod(installer_path, 0o755)
+
+        # Fake agent register.sh: logs the install.env UUID it sees,
+        # proving it ran after the rotation with the new UUID.
+        with open(register_path, "w") as f:
+            f.write("#!/bin/bash\n"
+                    "echo \"register $(grep '^WIZ_UUID=' %s | cut -d= -f2- | tr -d \"'\")\" >> %s/register.log\n"
+                    "exit 0\n" % (env_path, tmp))
+        os.chmod(register_path, 0o755)
+
+        def seed_env():
+            with open(env_path, "w") as f:
+                f.write("WIZ_UUID='%s'\n"
+                        "WIZ_NODE_NAME='<J>'\n"
+                        "WIZ_SUBSCRIBE='yes'\n"
+                        "WIZ_ARGO_DOMAIN=test.example.com\n"
+                        "WIZ_SERVER_ADDR=203.0.113.59\n"
+                        "WIZ_NGINX_PORT=35410\n" % OLD_UUID)
 
         def seed_config():
             with open(conf_path, "w") as f:
@@ -97,61 +145,125 @@ def main():
                                         "name": "Keep"}],
                            "listen": "unix:/run/sub-merge/sub-merge.sock"}, f)
 
-        def run_menu(stdin_text, conf=conf_path):
+        def read_log(name):
+            p = os.path.join(tmp, name)
+            return open(p).read() if os.path.exists(p) else ""
+
+        def run_menu(stdin_text, conf=conf_path,
+                     installer=installer_path, register=register_path):
             env = dict(os.environ,
                        PATH=fakebin + ":" + os.environ["PATH"],
                        MENU_CONF=conf,
                        MENU_INSTALL_DIR=fake_install,
                        MENU_SOCK="/run/sub-merge/test.sock",
-                       MENU_INSTALL_ENV=env_path)
+                       MENU_INSTALL_ENV=env_path,
+                       MENU_INSTALLER=installer,
+                       MENU_REGISTER_SH=register)
             return subprocess.run(["bash", os.path.join(ROOT, "menu.sh")],
                                   input=stdin_text, capture_output=True,
                                   text=True, env=env, timeout=60)
 
-        # --- 1. rotate, then exit
+        def env_uuid():
+            with open(env_path) as f:
+                for ln in f:
+                    if ln.startswith("WIZ_UUID="):
+                        return ln.strip().split("=", 1)[1].strip("'\"")
+            return ""
+
+        # --- 1. rotate UUID, then exit
+        seed_env()
         seed_config()
         out = run_menu("1\n0\n")
         text = out.stdout + out.stderr
         check("menu exits 0 after rotate + exit", out.returncode == 0,
               text[-2000:])
+        new_uuid = env_uuid()
+        check("install.env UUID changed to a new valid UUID",
+              re.fullmatch(UUID_RE, new_uuid) is not None
+              and new_uuid != OLD_UUID, new_uuid)
         with open(conf_path) as f:
             cfg = json.load(f)
-        new_token = cfg.get("token", "")
-        check("config token changed, register token untouched",
-              new_token != OLD_TOKEN
+        check("merger config token and register token untouched",
+              cfg.get("token") == OLD_TOKEN
               and cfg.get("register_token") == REGISTER_TOKEN, str(cfg))
-        check("new token is 32 letters+digits (same format as _random_token)",
-              re.fullmatch(r"[A-Za-z0-9]{32}", new_token) is not None,
-              new_token)
         check("other config fields preserved",
               cfg.get("sources") == [{"url": "https://example.com/x/sub",
                                       "name": "Keep"}]
               and cfg.get("listen") == "unix:/run/sub-merge/sub-merge.sock",
               str(cfg))
-        with open(os.path.join(tmp, "systemctl.log")) as f:
-            syscalls = f.read()
-        check("service was restarted",
-              "restart sub-merge.service" in syscalls, syscalls)
-        with open(os.path.join(tmp, "nginx.log")) as f:
-            ngx = f.read()
-        check("nginx-apply called with the NEW token + register token",
-              new_token in ngx and REGISTER_TOKEN in ngx, ngx)
-        check("service restart reported ok",
-              "正在重启合并服务... ok" in text, text[-2000:])
-        check("nginx re-apply reported ok",
-              "正在重新刷 nginx 转发... ok" in text, text[-2000:])
-        check("new merged link printed",
-              ("https://test.example.com/%s/sub" % new_token) in text
+        wi = read_log("write-inbound.log")
+        wi_lines = [ln.split() for ln in wi.strip().splitlines()] if wi.strip() else []
+        check("write_inbound called once per installed protocol, with the new UUID",
+              sorted(ln[0] for ln in wi_lines) == ["0", "7", "8"]
+              and all(ln[2] == new_uuid for ln in wi_lines), wi)
+        check("sing-box was reloaded after a config check",
+              "svc reload sing-box" in read_log("svc.log"), read_log("svc.log"))
+        check("subscription regenerated (export_list ran)",
+              os.path.exists(os.path.join(tmp, "export-list.ran")),
+              read_log("export.log"))
+        check("merger nginx re-applied with the UNCHANGED token + register token",
+              OLD_TOKEN in read_log("nginx.log")
+              and REGISTER_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
+        check("agent re-registered with the new UUID",
+              ("register %s" % new_uuid) in read_log("register.log"),
+              read_log("register.log"))
+        check("old and new UUID printed",
+              ("旧 UUID: %s" % OLD_UUID) in text
+              and ("新 UUID: %s" % new_uuid) in text, text[-2000:])
+        check("rotation steps reported ok",
+              "正在重写节点配置... ok" in text
+              and "正在重载 sing-box... ok" in text
+              and "正在重新刷 nginx 转发... ok" in text
+              and "正在重新上报... ok" in text, text[-2000:])
+        check("unchanged merged link printed (same token)",
+              ("总链接没变：https://test.example.com/%s/sub" % OLD_TOKEN) in text
               and "#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" in text,
               text[-2000:])
-        check("terminal QR printed under the new link (same rendering as install)",
-              "\x1b[30;107m" in text, text[-500:])
-        check("old-link-dead note printed",
-              "旧链接已失效" in text, text[-2000:])
-        check("register token noted as untouched",
-              "上报密码没动" in text, text[-2000:])
+        check("terminal QR printed under the unchanged link",
+              "扫码添加订阅" in text and "\x1b[30;107m" in text, text[-500:])
+        check("old-nodes-timeout note printed",
+              "旧节点会超时连不上" in text, text[-2000:])
+        check("installer main line was stripped (main never ran)",
+              "MAIN RAN" not in read_log("main.log"), read_log("main.log"))
 
-        # --- 2. status, then exit: Chinese like the web page, not JSON
+        # --- 2. rotate with no config: clear error, menu survives, UUID untouched
+        seed_env()
+        out = run_menu("1\n0\n", conf=os.path.join(tmp, "no-such-config.json"))
+        text = out.stdout + out.stderr
+        check("missing config gives a clear error, menu survives, UUID untouched",
+              "没装合并服务" in text and out.returncode == 0
+              and env_uuid() == OLD_UUID, text[-2000:])
+
+        # --- 3. rotate with no installer: clear error, UUID untouched, no re-register
+        seed_env()
+        seed_config()
+        before = read_log("register.log")
+        out = run_menu("1\n0\n", installer="/nonexistent/installer.sh")
+        text = out.stdout + out.stderr
+        check("missing installer gives a clear error, UUID untouched, no re-register",
+              "没有找到 sing-box 安装脚本" in text and out.returncode == 0
+              and env_uuid() == OLD_UUID
+              and read_log("register.log") == before, text[-2000:])
+
+        # --- 4. rotate with a failing config check: error, no re-register,
+        # but the merger nginx locations are still restored
+        seed_env()
+        seed_config()
+        open(os.path.join(tmp, "check-fail"), "w").close()
+        before_ngx = read_log("nginx.log")
+        out = run_menu("1\n0\n")
+        text = out.stdout + out.stderr
+        check("failing config check aborts the rotation without re-registering",
+              ("配置检查失败" in text or "UUID 轮换失败" in text)
+              and out.returncode == 0
+              and "register %s" % env_uuid() not in read_log("register.log"),
+              text[-2000:])
+        check("merger nginx restored even on rotation failure",
+              len(read_log("nginx.log")) > len(before_ngx)
+              and OLD_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
+        os.unlink(os.path.join(tmp, "check-fail"))
+
+        # --- 5. status, then exit: Chinese like the web page, not JSON
         seed_config()
         out = run_menu("2\n0\n")
         text = out.stdout + out.stderr
@@ -196,22 +308,18 @@ def main():
         check("--format-status rejects a non-status dict",
               fmt.returncode != 0, fmt.stdout + fmt.stderr)
 
-        # --- 3. invalid choice re-prompts, then exit works
+        # --- 6. invalid choice re-prompts, then exit works
         out = run_menu("9\n0\n")
         text = out.stdout + out.stderr
         check("invalid choice rejected, menu survives",
               "没有这个选项" in text and out.returncode == 0, text[-2000:])
-        check("menu option lines are bold yellow",
+        check("menu option lines are bold yellow, option 1 is 换UUID",
               all(any(ln.startswith("\x1b[1;33m") and ln.endswith("\x1b[0m")
                       and frag in ln for ln in text.splitlines())
-                  for frag in ("1. 换订阅密码", "2. 查看合并状态", "0. 退出")),
+                  for frag in ("1. 换UUID", "2. 查看合并状态", "0. 退出")),
               text[-2000:])
-
-        # --- 4. rotate with no config: clear error, menu survives
-        out = run_menu("1\n0\n", conf=os.path.join(tmp, "no-such-config.json"))
-        text = out.stdout + out.stderr
-        check("missing config gives a clear error, menu survives",
-              "没装合并服务" in text and out.returncode == 0, text[-2000:])
+        check("no 换订阅密码 left in the menu",
+              "换订阅密码" not in text, text[-2000:])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("menu: %d passed, %d failed" % (passed, failed))
