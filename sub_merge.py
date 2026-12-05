@@ -70,7 +70,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.1 (2026.12.05)"
+VERSION = "v3.2 (2026.12.05)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
 # #profile-title show this as the subscription name when adding it.
@@ -1070,16 +1070,51 @@ def make_handler(merger, token, register_token):
             if self.command != "HEAD":
                 self.wfile.write(data)
 
-        def _merged_url(self):
+        def _merger_base_url(self):
             host = (self.headers.get("Host") or "localhost").strip()
             bare = host.split(":")[0]
             # Tunnel / domain hosts are https; localhost / plain IPs are http.
+            scheme = "https" if ("." in bare and not bare[0].isdigit()) else "http"
+            return "%s://%s" % (scheme, host)
+
+        def _merged_url(self):
             # The '#...' fragment names the subscription in clients that
             # do not read the Profile-Title header (v2rayNG etc.); it is
             # stripped before the request, so the server never sees it.
-            scheme = "https" if ("." in bare and not bare[0].isdigit()) else "http"
-            return "%s://%s/%s/sub#%s" % (scheme, host, token,
-                                          PROFILE_TITLE_FRAG)
+            return "%s/%s/sub#%s" % (self._merger_base_url(), token,
+                                     PROFILE_TITLE_FRAG)
+
+        def _install_commands_html(self):
+            """Install commands shown on the homepage / status page.
+
+            Both are complete one-liners, ready to paste into a
+            terminal — no token or URL left to fill in by hand
+            (pasting a placeholder literally was a real user error:
+            the agent install was once run with the words
+            "换成第1步的REGISTER_TOKEN" still in the command).
+            The merger command has no secret in it. The agent command
+            carries this merger's register token; it is shown on pages
+            that already require knowing the tunnel domain (homepage)
+            or the merged-link TOKEN (status page).
+            """
+            base = self._merger_base_url()
+            dl = ("rm -rf /tmp/sub-merge-main && curl -fsSL "
+                  "https://github.com/caoj8898-tech/sub-merge/archive/"
+                  "refs/heads/main.tar.gz | tar xz -C /tmp && "
+                  "cd /tmp/sub-merge-main && ")
+            merger_cmd = dl + "bash install.sh --nginx --register-self"
+            agent_cmd = (dl + "bash agent/install-agent.sh --merger-url %s "
+                         "--register-token %s" % (base, register_token))
+            return (
+                "<h2>安装命令</h2>"
+                "<p>在这台服务器上安装合并器（已装过再跑一遍就是升级）：</p>"
+                "<pre>%s</pre>"
+                "<p>在其他 sing-box 服务器上安装 agent（把本机订阅报进合并）：</p>"
+                "<pre>%s</pre>"
+                "<p>服务器名字不用改命令：在末尾加 <code>--name CC</code> 就指定名字，"
+                "不加就按域名/IP 自动取名。agent 装完会问选哪些节点进合并，"
+                "直接回车就是全部节点；装完 5 分钟内出现在上面列表里。</p>"
+                % (html.escape(merger_cmd), html.escape(agent_cmd)))
 
         def do_GET(self):
             self._handle()
@@ -1149,7 +1184,9 @@ def make_handler(merger, token, register_token):
                     "<p>合并节点总数：<b>%d</b></p><ul>%s</ul>"
                     "<p>在客户端里添加合并订阅：<code>/&lt;TOKEN&gt;/sub</code>（base64）"
                     "或 <code>/&lt;TOKEN&gt;/sub.txt</code>（明文，一行一个节点）。</p>"
-                    "</body></html>" % (VERSION, total, rows))
+                    "%s"
+                    "</body></html>" % (VERSION, total, rows,
+                                        self._install_commands_html()))
                 self._send(200, page, "text/html; charset=utf-8")
                 return
             parts = [p for p in path.split("/") if p]
@@ -1190,9 +1227,11 @@ def make_handler(merger, token, register_token):
                             "<p>已注册服务器：<b>%d</b> 台</p>%s"
                             "<p>扫码添加订阅（备注名：合并订阅）：</p>%s"
                             "<p>合并订阅链接：<code>%s</code></p>"
+                            "%s"
                             "</body></html>" % (VERSION, total, len(stats), body,
                                                 qr_svg(self._merged_url(), px=120),
-                                                html.escape(self._merged_url())))
+                                                html.escape(self._merged_url()),
+                                                self._install_commands_html()))
                         self._send(200, page, "text/html; charset=utf-8")
                     else:
                         self._send(200, json.dumps(
