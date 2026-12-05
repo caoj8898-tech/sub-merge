@@ -15,7 +15,7 @@ those exact values and no placeholder survives anywhere in the
 output.
 
 Writes to real system paths (/etc/sub-merge/, /opt/sub-merge/,
-/etc/systemd/system/sub-merge.service, /usr/local/bin/sub-merge,
+/etc/systemd/system/sub-merge.service, /usr/local/bin/sub,
 and $DIR/config.json which install.sh creates from the example)
 and refuses to run when a real merger install is present.
 Restores everything afterwards.
@@ -51,7 +51,7 @@ def main():
         return 0
     for p in ("/etc/sub-merge", "/opt/sub-merge",
               "/etc/systemd/system/sub-merge.service",
-              "/usr/local/bin/sub-merge"):
+              "/usr/local/bin/sub", "/usr/local/bin/sub-merge"):
         if os.path.exists(p) or os.path.islink(p):
             print("SKIP: a real merger install exists at %s; refusing to touch it" % p)
             return 0
@@ -139,21 +139,27 @@ def main():
             syscalls = f.read()
         check("service was restarted (not just enabled)",
               "restart sub-merge.service" in syscalls, syscalls)
-        check("menu installed with a `sub-merge` shortcut",
+        check("menu installed with a `sub` shortcut, old name removed",
               os.path.isfile("/opt/sub-merge/menu.sh")
-              and os.path.islink("/usr/local/bin/sub-merge")
-              and os.readlink("/usr/local/bin/sub-merge") == "/opt/sub-merge/menu.sh",
-              "menu.sh: %s, link: %s" % (
+              and os.path.islink("/usr/local/bin/sub")
+              and os.readlink("/usr/local/bin/sub") == "/opt/sub-merge/menu.sh"
+              and not os.path.lexists("/usr/local/bin/sub-merge"),
+              "menu.sh: %s, link: %s, old link: %s" % (
                   os.path.exists("/opt/sub-merge/menu.sh"),
-                  os.readlink("/usr/local/bin/sub-merge")
-                  if os.path.islink("/usr/local/bin/sub-merge") else None))
+                  os.readlink("/usr/local/bin/sub")
+                  if os.path.islink("/usr/local/bin/sub") else None,
+                  os.path.lexists("/usr/local/bin/sub-merge")))
         check("install output mentions the menu shortcut",
-              "sub-merge" in text and "换订阅密码" in text, text[-2000:])
+              "敲 sub " in text and "换订阅密码" in text, text[-2000:])
     finally:
         shutil.rmtree("/etc/sub-merge", ignore_errors=True)
         shutil.rmtree("/opt/sub-merge", ignore_errors=True)
         try:
             os.unlink("/etc/systemd/system/sub-merge.service")
+        except FileNotFoundError:
+            pass
+        try:
+            os.unlink("/usr/local/bin/sub")
         except FileNotFoundError:
             pass
         try:

@@ -117,8 +117,8 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 
 ## 管理菜单（v3.2）
 
-在合并服务那台机器上敲 `sub-merge` 就打开菜单（install.sh 装上去的，
-`/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub-merge`）：
+在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
+`/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
 
 1. 换订阅密码 —— 只换客户端用的订阅密码，上报密码不动；换完自动重启
    服务、重新刷 nginx、打印新总链接和二维码，旧链接立即失效，手机上
@@ -332,7 +332,7 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   还写了 Oracle 改 `--name Oracle` 的说明，输出里没有任何占位符，
   服务确实被 restart 了；跑完恢复干净；那行命令是粗体黄色，和
   “请保存以下信息”一样，下面的说明是中文；标题行是粗体绿色；菜单
-  也装好了（`/opt/sub-merge/menu.sh` + `sub-merge` 快捷命令），安装
+  也装好了（`/opt/sub-merge/menu.sh` + `sub` 快捷命令），安装
   输出最后提了一句管理菜单）。
 - `python3 tests/test_menu.py`：**17/17 通过**（v3.2 新增：真的跑一遍
   `menu.sh`，选 1 换密码——配置里的订阅密码换了、上报密码没动、其他

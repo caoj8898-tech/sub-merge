@@ -1,8 +1,8 @@
 #!/bin/bash
 # sub-merge v3.2 menu — management menu for the merger host.
-# Installed to /opt/sub-merge/menu.sh by install.sh, with a `sub-merge`
+# Installed to /opt/sub-merge/menu.sh by install.sh, with a `sub`
 # shortcut in /usr/local/bin. Run it ON the merger host (DD):
-#   sub-merge
+#   sub
 #
 # Menu (user request 2026-12-05 14:09 CST, mockup confirmed):
 #   1. 换订阅密码 — client TOKEN only, register token untouched.
