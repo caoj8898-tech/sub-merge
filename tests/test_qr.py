@@ -12,7 +12,40 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from sub_merge import qr_modules, qr_svg
+from sub_merge import qr_modules, qr_svg, qr_text
+
+
+def parse_qr_text(out):
+    """Parse qr_text() ANSI output back into the module grid (without
+    the quiet zone), or None if the output is malformed. This proves
+    the terminal rendering encodes exactly the same modules as
+    qr_svg (which zbar already verified), so the terminal code scans
+    to the same text."""
+    out = out.replace("\x1b[30;47m", "").replace("\x1b[0m", "")
+    rows = out.strip("\n").split("\n")
+    if not rows:
+        return None
+    width = len(rows[0])
+    if any(len(r) != width for r in rows):
+        return None
+    total = width
+    grid = [[False] * total for _ in range(total * 2)]
+    for i, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch == "█":
+                grid[2 * i][c] = grid[2 * i + 1][c] = True
+            elif ch == "▀":
+                grid[2 * i][c] = True
+            elif ch == "▄":
+                grid[2 * i + 1][c] = True
+            elif ch == " ":
+                pass
+            else:
+                return None
+    quiet = 4
+    size = total - quiet * 2
+    return [[grid[r + quiet][c + quiet] for c in range(size)]
+            for r in range(size)]
 
 checks = []
 
@@ -37,9 +70,33 @@ def main():
     # Too long for version 6-L (> ~130 chars): no QR, page shows link only.
     check("too-long text returns no QR", qr_modules("x" * 200) is None)
     check("too-long text qr_svg is empty", qr_svg("x" * 200) == "")
+    check("too-long text qr_text is empty", qr_text("x" * 200) == "")
     svg = qr_svg(texts[0], px=120)
     check("status QR is small (120px)", 'width="120"' in svg, svg[:60])
     check("qr_svg is an SVG", svg.strip().startswith("<svg"))
+    # Terminal QR: same matrix as the SVG, round-tripped through the
+    # ANSI half-block rendering (so it scans to the same text).
+    for txt in texts:
+        m = qr_modules(txt)
+        if m is None:
+            continue
+        parsed = parse_qr_text(qr_text(txt))
+        check("qr_text round-trips len %d" % len(txt), parsed == m, parsed)
+    t = qr_text(texts[1])
+    check("qr_text sets black-on-white for any terminal theme",
+          t.startswith("\x1b[30;47m") and t.endswith("\x1b[0m"), t[:20])
+    check("qr_text uses half-block characters",
+          any(ch in t for ch in ("▀", "▄", "█")), t[:40])
+    out = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "sub_merge.py"),
+         "--qr-text", texts[1]], capture_output=True, text=True)
+    check("sub_merge.py --qr-text CLI works",
+          out.returncode == 0 and "▀" in out.stdout, out.stdout[:40])
+    out = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "sub_merge.py"),
+         "--qr-text", "x" * 200], capture_output=True, text=True)
+    check("sub_merge.py --qr-text too long fails cleanly",
+          out.returncode != 0 and "qr too long" in out.stderr, out.stderr[:40])
 
     if not shutil.which("zbarimg"):
         print("zbarimg not available — decode checks skipped")

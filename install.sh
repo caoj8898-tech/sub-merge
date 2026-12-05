@@ -95,6 +95,12 @@ echo -e "\033[1;33m查看订阅状态： $MERGER_HOST/$TOKEN/status\033[0m"
 echo -e "\033[1;33m注册密钥（仅供服务器注册用，不要放进客户端）： $REGISTER_TOKEN\033[0m"
 echo -e "\033[1;33m注册接口地址： $MERGER_HOST/$REGISTER_TOKEN/register\033[0m"
 echo -e "\033[1;33m============================================\033[0m"
+# 终端里直接能扫的二维码（2026-12-05，用户要求：不只在“查看订阅状态”
+# 网页上有，安装输出里、保存信息下面也要有一个，手机对着屏幕就能扫）。
+# 用本仓库自己的纯标准库二维码编码画成 ANSI 半方块（黑底白字的反色
+# 终端也能扫），和网页上 240px 的码是同一个矩阵。
+echo -e "\033[1;33m扫码添加订阅（备注名：合并订阅）：\033[0m"
+python3 "$DIR/sub_merge.py" --qr-text "$MERGER_HOST/$TOKEN/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" || echo "（二维码生成失败，用上面的链接添加）"
 echo ""
 echo "Local check (via Unix socket):"
 curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}/status" | head -n 40 || echo "socket check failed — see systemctl status sub-merge above"

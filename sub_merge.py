@@ -521,6 +521,48 @@ def qr_svg(text, px=120):
             % (px, px, total, total, total, total, "".join(parts)))
 
 
+def qr_text(text):
+    """QR code for `text` as ANSI half-block terminal text, or '' if too long.
+
+    Same matrix as qr_svg (so it scans identically), rendered with
+    Unicode half-blocks and explicit black-on-white ANSI colors so it
+    reads on any terminal theme — on a dark-background terminal the
+    plain characters alone would show the code inverted (light modules
+    on a dark background), which most scanners cannot read.
+    Each terminal cell is 1 module wide x 2 modules tall.
+    Used by install.sh to print a scannable code in the terminal.
+    """
+    matrix = qr_modules(text)
+    if matrix is None:
+        return ""
+    size = len(matrix)
+    quiet = 4
+    total = size + quiet * 2
+
+    def dark(r, c):
+        rr, cc = r - quiet, c - quiet
+        return 0 <= rr < size and 0 <= cc < size and bool(matrix[rr][cc])
+
+    rows = []
+    for r in range(0, total, 2):
+        row = []
+        for c in range(total):
+            top = dark(r, c)
+            bot = dark(r + 1, c) if r + 1 < total else False
+            if top and bot:
+                row.append("█")
+            elif top:
+                row.append("▀")
+            elif bot:
+                row.append("▄")
+            else:
+                row.append(" ")
+        rows.append("".join(row))
+    # \x1b[30;47m = black text on white background for the whole code,
+    # \x1b[0m resets it afterwards.
+    return "\x1b[30;47m" + "\n".join(rows) + "\x1b[0m"
+
+
 def rename_link(link, prefix):
     """Prefix a node name with [CC] / [DD] / [123.59] etc.
 
@@ -1137,7 +1179,16 @@ def main():
     ap.add_argument("--config", default=DEFAULT_CONFIG)
     ap.add_argument("--listen", default=None,
                     help="override config listen, e.g. unix:/tmp/sub-merge.sock or tcp:127.0.0.1:25900")
+    ap.add_argument("--qr-text", default=None, metavar="URL",
+                    help="print the QR code for URL as terminal text and exit (used by install.sh)")
     args = ap.parse_args()
+    if args.qr_text is not None:
+        out = qr_text(args.qr_text)
+        if not out:
+            print("qr too long\n", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
     cfg = load_config(args.config)
     if args.listen:
         cfg["listen"] = args.listen
@@ -1164,4 +1215,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
