@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.4 menu — management menu for the merger host.
+# sub-merge v3.5 menu — management menu for the merger host.
 # Installed to /opt/sub-merge/menu.sh by install.sh, with a `sub`
 # shortcut in /usr/local/bin. Run it ON the merger host (DD):
 #   sub
@@ -39,10 +39,18 @@
 #   4. 卸载合并服务 (v3.4) — removes the merger from this host
 #      (service, /opt/sub-merge, /etc/sub-merge, `sub` shortcut,
 #      the merger's nginx locations). The agent is NOT touched.
+#   5. 卸载全部（合并器+agent） (v3.5) — removes BOTH the agent
+#      and the merger from this host. Agent first (its unregister
+#      POST needs the merger still running), then the merger
+#      (option 4's logic, exec'd). After that this host stops
+#      serving the merged subscription and stops reporting its
+#      own nodes. A host with only one of the two installed just
+#      removes that one and does not error.
 #   0. 退出
 #
 # Env overrides (for tests): MENU_CONF, MENU_INSTALL_DIR, MENU_SOCK,
-# MENU_INSTALL_ENV, MENU_INSTALLER, MENU_REGISTER_SH.
+# MENU_INSTALL_ENV, MENU_INSTALLER, MENU_REGISTER_SH,
+# MENU_AGENT_UNINSTALL_SH.
 # No --qr-text / --rotate flag: the menu is the interface;
 # install.sh stays the installer.
 set -u
@@ -52,6 +60,7 @@ SOCK="${MENU_SOCK:-/run/sub-merge/sub-merge.sock}"
 INSTALL_ENV="${MENU_INSTALL_ENV:-/etc/sing-box/install.env}"
 INSTALLER="${MENU_INSTALLER:-/etc/sing-box/installer.sh}"
 REGISTER_SH="${MENU_REGISTER_SH:-/opt/sub-merge-agent/register.sh}"
+AGENT_UNINSTALL_SH="${MENU_AGENT_UNINSTALL_SH:-/opt/sub-merge-agent/uninstall-agent.sh}"
 SYSTEMCTL="${MENU_SYSTEMCTL:-systemctl}"
 
 # Read one key from the merger config (same pattern as install.sh).
@@ -273,6 +282,42 @@ uninstall_merger() {
   fi
 }
 
+# Option 5 (v3.5): uninstall BOTH the agent and the merger from
+# this host, in one action. Agent FIRST: its unregister POST needs
+# the merger still running (the agent uninstall does that step), so
+# the source leaves the merged subscription immediately. Then the
+# merger, via option 4's shared uninstaller — exec'd, like option 4,
+# because it deletes /opt/sub-merge (this menu) and exits.
+# Either side may be missing: a host with only the agent removes
+# just the agent (the merger step still runs and removes nothing),
+# a host with only the merger skips the agent step with a note.
+# The combined success message comes from uninstall.sh (it knows
+# UNINSTALL_ALL=1 was set); it is printed before /opt/sub-merge
+# is deleted, same self-deletion handling as option 4.
+uninstall_all() {
+  local ans
+  echo "卸载全部：先卸载 agent（并从合并服务注销本机），再卸载合并服务。"
+  echo "之后本机不再提供总订阅，也不再上报自己的节点。"
+  printf "确认卸载全部吗？(y/N) "
+  read -r ans || return 1
+  case "$ans" in
+    y|Y) ;;
+    *) echo "已取消。"; return 0 ;;
+  esac
+  if [ -x "$AGENT_UNINSTALL_SH" ]; then
+    echo "正在卸载 agent..."
+    bash "$AGENT_UNINSTALL_SH" || echo "agent 卸载时有点问题，继续卸载合并服务。"
+  else
+    echo "本机没装 agent（找不到 $AGENT_UNINSTALL_SH），只卸载合并服务。"
+  fi
+  if [ -x "$INSTALL_DIR/uninstall.sh" ]; then
+    UNINSTALL_ALL=1 exec bash "$INSTALL_DIR/uninstall.sh"
+  else
+    echo "没有找到 $INSTALL_DIR/uninstall.sh，合并服务卸载不了。"
+    return 1
+  fi
+}
+
 while true; do
   echo ""
   echo -e "\033[1;32m== sub-merge 管理菜单 ==\033[0m"
@@ -280,6 +325,7 @@ while true; do
   echo -e "\033[1;33m2. 查看合并状态\033[0m"
   echo -e "\033[1;33m3. 一键换全部服务器凭证\033[0m"
   echo -e "\033[1;33m4. 卸载合并服务\033[0m"
+  echo -e "\033[1;33m5. 卸载全部（合并器+agent）\033[0m"
   echo -e "\033[1;33m0. 退出\033[0m"
   printf "请选择："
   read -r choice || break
@@ -288,7 +334,8 @@ while true; do
     2) show_status ;;
     3) rotate_all_servers ;;
     4) uninstall_merger ;;
+    5) uninstall_all ;;
     0) break ;;
-    *) echo "没有这个选项，输 1、2、3、4 或 0。" ;;
+    *) echo "没有这个选项，输 1、2、3、4、5 或 0。" ;;
   esac
 done

@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge agent installer v3.1 — run ON each sing-box server that should
+# sub-merge agent installer v3.5 — run ON each sing-box server that should
 # appear in the merged subscription (including the merger host itself).
 # After this, the server reports its own subscription URL to the merger
 # every 5 minutes; tunnel-domain / UUID changes need no manual edit.
@@ -12,6 +12,11 @@
 #     without prompting; without it, the install lists the local nodes
 #     and asks (Enter = all nodes, re-run shows the current pick).
 #   Or run with no args and answer the two prompts.
+#   bash install-agent.sh --uninstall
+#     (removes the agent from this host: timer/service, /opt/sub-merge-agent,
+#      /etc/sub-merge-agent.conf + .include; best-effort unregisters from
+#      the merger first. The merger is NOT touched. The flag itself is
+#      the confirmation — no prompt.)
 # Existing /etc/sub-merge-agent.conf is kept (re-run to change it: pass
 # the args again, they overwrite the two values, NAME/PREFIX only if given).
 set -euo pipefail
@@ -23,6 +28,7 @@ REGISTER_TOKEN=""
 NAME=""
 PREFIX=""
 INCLUDE_ARG=""
+DO_UNINSTALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --merger-url) MERGER_URL="$2"; shift 2 ;;
@@ -30,15 +36,23 @@ while [ $# -gt 0 ]; do
     --name) NAME="$2"; shift 2 ;;
     --prefix) PREFIX="$2"; shift 2 ;;
     --include) INCLUDE_ARG="$2"; shift 2 ;;
+    --uninstall) DO_UNINSTALL=1; shift ;;
     *) echo "unknown arg: $1"; exit 1 ;;
   esac
 done
+# --uninstall: remove the agent from this host (shared
+# uninstall-agent.sh). The flag itself is the confirmation — no
+# prompt. The merger is NOT touched. Handled before the
+# merger-URL / register-token prompts: uninstall needs neither.
+if [ "$DO_UNINSTALL" = "1" ]; then
+  exec bash "$DIR/uninstall-agent.sh"
+fi
 [ -n "$MERGER_URL" ] || { printf 'Merger URL (e.g. https://sub.example.com): '; read -r MERGER_URL; }
 [ -n "$REGISTER_TOKEN" ] || { printf 'Register token (from the merger install output): '; read -r REGISTER_TOKEN; }
 [ -n "$MERGER_URL" ] && [ -n "$REGISTER_TOKEN" ] || { echo "merger URL and register token are both required"; exit 1; }
 MERGER_URL="${MERGER_URL%/}"
 
-echo "== sub-merge agent v3.0 install =="
+echo "== sub-merge agent v3.5 install =="
 [ -f /etc/sing-box/install.env ] || { echo "ERROR: no sing-box install found (/etc/sing-box/install.env) — this agent only runs on a sing-box server."; exit 1; }
 mkdir -p /opt/sub-merge-agent
 cp "$DIR/register.sh" /opt/sub-merge-agent/register.sh
@@ -48,6 +62,11 @@ chmod +x /opt/sub-merge-agent/register.sh
 # on re-run (same copy + chmod as register.sh).
 cp "$DIR/rotate.sh" /opt/sub-merge-agent/rotate.sh
 chmod +x /opt/sub-merge-agent/rotate.sh
+# v3.5 agent uninstall: the uninstall script, run by
+# install-agent.sh --uninstall, menu option 5 (uninstall all) and
+# install.sh --uninstall-all. Idempotent on re-run.
+cp "$DIR/uninstall-agent.sh" /opt/sub-merge-agent/uninstall-agent.sh
+chmod +x /opt/sub-merge-agent/uninstall-agent.sh
 # Keep an existing NAME/PREFIX when re-running without them.
 # (CLI values win over the saved ones.)
 # BUGFIX (2026-12-05): sourcing the old conf below used to overwrite

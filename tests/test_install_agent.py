@@ -207,6 +207,10 @@ def main():
                   os.path.isfile("/opt/sub-merge-agent/rotate.sh")
                   and os.access("/opt/sub-merge-agent/rotate.sh", os.X_OK),
                   "rotate.sh: %s" % os.path.exists("/opt/sub-merge-agent/rotate.sh"))
+            check("uninstall-agent.sh installed (v3.5) and executable",
+                  os.path.isfile("/opt/sub-merge-agent/uninstall-agent.sh")
+                  and os.access("/opt/sub-merge-agent/uninstall-agent.sh", os.X_OK),
+                  "uninstall-agent.sh: %s" % os.path.exists("/opt/sub-merge-agent/uninstall-agent.sh"))
             check("include file holds only the picked name",
                   open(include_path).read() == "node1\n",
                   open(include_path).read() if os.path.exists(include_path) else "(missing)")

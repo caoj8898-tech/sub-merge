@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of install.sh's printed agent one-liner (v3.4).
+"""End-to-end test of install.sh's printed agent one-liner (v3.5).
 
 The merger install must print the agent install as a COMPLETE
 one-liner — download + merger URL + register token already filled
@@ -74,7 +74,7 @@ def main():
                     "exit 0\n" % tmp)
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\n"
-                    "echo '{\"version\":\"v3.4 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "echo '{\"version\":\"v3.5 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
                     "exit 0\n")
         # Fake ss, mode-controlled by tmp/ss-mode: "nginx" reports
         # nginx listening on 8080 (nginx usable); "other" reports
@@ -216,7 +216,8 @@ def main():
         check("install output mentions the menu shortcut",
               "敲 sub " in text and "换全部凭证" in text, text[-2000:])
         check("menu hint mentions one-click rotate-all and uninstall",
-              "一键换全部服务器凭证" in text and "卸载合并服务" in text,
+              "一键换全部服务器凭证" in text and "卸载合并服务" in text
+              and "卸载全部" in text,
               text[-2000:])
         # IP+port form (v3.4): no tunnel domain + nginx usable ->
         # the merger URL is http://IP:8080 (the nginx port, not a

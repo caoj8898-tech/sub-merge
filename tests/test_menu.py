@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of menu.sh (v3.4 management menu).
+"""End-to-end test of menu.sh (v3.5 management menu).
 
 The menu runs on the merger host: 1 rotates ALL credentials at
 once — THIS host's sing-box node credential UUID + Trojan password
@@ -40,7 +40,7 @@ TOKEN_RE = r"[A-Za-z0-9]{32}"
 # CC 3 nodes with 2 selected, Oracle 4/4) — the menu's status view
 # and --format-status must render it as Chinese, like the web page.
 CANNED_STATUS = {
-    "version": "v3.4 (2026.12.05)", "total": 9,
+    "version": "v3.5 (2026.12.05)", "total": 9,
     "sources": [
         {"name": "DD", "prefix": "DD", "derived_from": "prefix",
          "source": "registered", "hostname": "dedirock-923281648",
@@ -417,12 +417,12 @@ main "$@"
         text = out.stdout + out.stderr
         check("invalid choice rejected, menu survives",
               "没有这个选项" in text and out.returncode == 0, text[-2000:])
-        check("menu option lines are bold yellow, options 1-4 and 0 present",
+        check("menu option lines are bold yellow, options 1-5 and 0 present",
               all(any(ln.startswith("\x1b[1;33m") and ln.endswith("\x1b[0m")
                       and frag in ln for ln in text.splitlines())
                   for frag in ("1. 换全部凭证", "2. 查看合并状态",
                                "3. 一键换全部服务器凭证", "4. 卸载合并服务",
-                               "0. 退出")),
+                               "5. 卸载全部（合并器+agent）", "0. 退出")),
               text[-2000:])
         check("old option labels gone (no 换UUID / 换订阅密码 option)",
               "1. 换UUID" not in text and "1. 换订阅密码" not in text,

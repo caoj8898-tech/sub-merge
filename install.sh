@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.4 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.5 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -18,6 +18,10 @@
 #                              (removes the merger from this host; the agent
 #                               is NOT touched. The flag itself is the
 #                               confirmation — no prompt.)
+#   bash install.sh --uninstall-all
+#                              (removes the agent FIRST — its unregister
+#                               needs the merger still running — then the
+#                               merger. The flag itself is the confirmation.)
 # After install, run `sub` on this host for the management menu
 # (rotate the subscription token, check status).
 # Existing /etc/sub-merge/config.json is NEVER overwritten on re-install.
@@ -46,6 +50,7 @@ INSTALL_NGINX_CONF="${INSTALL_NGINX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
 DO_NGINX=0
 DO_REGISTER_SELF=0
 DO_UNINSTALL=0
+DO_UNINSTALL_ALL=0
 SELF_NAME=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -53,6 +58,7 @@ while [ $# -gt 0 ]; do
     --register-self) DO_REGISTER_SELF=1; shift ;;
     --name) SELF_NAME="${2:-}"; shift 2 ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
+    --uninstall-all) DO_UNINSTALL_ALL=1; shift ;;
     *) echo "unknown arg: $1"; exit 1 ;;
   esac
 done
@@ -64,7 +70,21 @@ if [ "$DO_UNINSTALL" = "1" ]; then
   exec bash "$DIR/uninstall.sh"
 fi
 
-echo "== sub-merge v3.4 install =="
+# --uninstall-all: remove the agent first, then the merger (same
+# order as menu option 5, same shared scripts — nothing is
+# duplicated here). The agent uninstall unregisters this host from
+# the merger, which only works while the merger is still running,
+# so it must go first. The flag itself is the confirmation.
+if [ "$DO_UNINSTALL_ALL" = "1" ]; then
+  if [ -f "$DIR/agent/uninstall-agent.sh" ]; then
+    bash "$DIR/agent/uninstall-agent.sh" || echo "agent 卸载时有点问题，继续卸载合并服务。"
+  else
+    echo "没找到 agent/uninstall-agent.sh，跳过 agent 卸载。"
+  fi
+  UNINSTALL_ALL=1 exec bash "$DIR/uninstall.sh"
+fi
+
+echo "== sub-merge v3.5 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.
@@ -340,4 +360,4 @@ echo -e "\033[1;33mrm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/c
 echo -e "\033[1;32m（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）\033[0m"
 echo -e "\033[1;32m各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。\033[0m"
 echo -e "\033[1;32m查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status\033[0m"
-echo -e "\033[1;32m管理菜单：在合并服务这台机器上敲 sub 就能换全部凭证、一键换全部服务器凭证、看合并状态、卸载合并服务。\033[0m"
+echo -e "\033[1;32m管理菜单：在合并服务这台机器上敲 sub 就能换全部凭证、一键换全部服务器凭证、看合并状态、卸载合并服务、卸载全部。\033[0m"

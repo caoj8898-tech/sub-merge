@@ -58,7 +58,14 @@ fi
 rm -rf "$CONF_DIR"
 # Success message BEFORE deleting /opt/sub-merge (which contains
 # this script and menu.sh): print it now, delete last, then exit.
-echo "合并服务已卸载。agent（如果装了）不受影响，仍会向它指向的合并服务上报。"
+# UNINSTALL_ALL=1 (menu option 5 / install.sh --uninstall-all):
+# the agent was already removed just before this, so say so —
+# the stock message ("agent 不受影响") would be wrong there.
+if [ "${UNINSTALL_ALL:-0}" = "1" ]; then
+  echo "合并服务和 agent 都已卸载。"
+else
+  echo "合并服务已卸载。agent（如果装了）不受影响，仍会向它指向的合并服务上报。"
+fi
 rm -rf "$INSTALL_DIR"
 rm -f "$BIN_DIR/sub" "$BIN_DIR/sub-merge"
 exit 0

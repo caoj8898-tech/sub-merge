@@ -1,4 +1,4 @@
-# sub-merge v3.4 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.5 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -81,6 +81,15 @@ agent 会立刻上报一次，之后每 5 分钟自动上报一次
 （`sub-merge-agent.timer`）。装完去看
 `https://<隧道域名>/<TOKEN>/status`，每台都 OK、节点数对了就行。
 
+**不想用 agent 了就卸载：** 在那台服务器上跑
+`bash agent/install-agent.sh --uninstall`，删掉 agent（定时器/服务、
+`/opt/sub-merge-agent`、`/etc/sub-merge-agent.conf` + `.include`），
+卸载前先尽力从合并服务注销本机（源立即离开总订阅；注销不上也不
+报错，源 15 分钟没上报后自动掉线）。合并服务不动——一台机器上同时
+装了合并服务和 agent 时，卸载 agent 不影响合并服务。想连合并服务
+一起卸，用合并服务那台的菜单选项 5（卸载全部），或
+`bash install.sh --uninstall-all`。
+
 不用自己拼上面这条命令：合并器安装输出的最后直接打印了一条完整
 的一键命令（下载地址、合并地址、上报密码都已填好），复制粘贴到
 CC / Oracle 上就能跑，只改末尾的 `--name`。
@@ -115,7 +124,7 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
 手动源永不过期。能装 agent 的服务器不用写在这里。
 
-## 管理菜单（v3.4）
+## 管理菜单（v3.5）
 
 在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
 `/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
@@ -135,6 +144,10 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 4. 卸载合并服务 —— 删掉本机的合并服务（服务、`/opt/sub-merge`、
    `/etc/sub-merge`、`sub` 快捷命令、nginx 里的合并转发）。agent 不动，
    这台服务器还会继续向它指向的合并服务上报。
+5. 卸载全部（合并器+agent） —— 先卸载 agent（并从合并服务注销本机，
+   源立即离开总订阅），再卸载合并服务（选项 4 的全部内容）。之后本机
+   不再提供总订阅，也不再上报自己的节点。只装了其中一个的机器只删
+   那一个，不报错。`install.sh --uninstall-all` 是一样的两步，不用进菜单。
 0. 退出
 
 ## 没有域名、只有 IP 的合并服务怎么访问
@@ -321,7 +334,8 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `nginx-apply.sh` — 把合并服务的 nginx location 插进 sing-box 配置（`install.sh` 和 agent 同步后都会调它，防止 sing-box 重写配置时删掉）
 - `agent/register.sh` — agent 上报脚本（读本机 install.env 自动拼订阅链接）
 - `agent/rotate.sh` — agent 本地轮换凭证（合并服务回 `{"rotate": true}` 时由 register.sh 调用）
-- `agent/install-agent.sh` — agent 安装（写配置 + 装 systemd timer，每 5 分钟上报）
+- `agent/uninstall-agent.sh` — agent 卸载（`install-agent.sh --uninstall`、菜单选项 5、`install.sh --uninstall-all` 共用；合并服务不动）
+- `agent/install-agent.sh` — agent 安装（写配置 + 装 systemd timer，每 5 分钟上报；`--uninstall` 卸载）
 - `agent/sub-merge-agent.service` / `agent/sub-merge-agent.timer` — agent 的 systemd 文件
 - `systemd/sub-merge.service` — 合并服务的 systemd 服务（Unix socket）
 - `cloudflare/worker.js` / `cloudflare/wrangler.toml` — Worker 版（v2.0 手动版）
@@ -352,11 +366,12 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   按名字选节点只并选中的、不带选择字段重报不丢已存选择、
   `include: []` 清空回全部、已选名字没了在状态里标 missing、新节点
   不自动进、`--list-nodes` 列出编号名字、手动源 `include` 同样过滤。
-- `python3 tests/test_install_agent.py`：**21/21 通过**（旧配置里有坏的
+- `python3 tests/test_install_agent.py`：**22/22 通过**（旧配置里有坏的
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
   选择、`--include "1-2"` 选回两个、`--include all` 清空回全部；
-  v3.4 的 `agent/rotate.sh` 也装到位且可执行）。
+  v3.4 的 `agent/rotate.sh` 也装到位且可执行；v3.5 的
+  `agent/uninstall-agent.sh` 也装到位且可执行）。
 - `python3 tests/test_install_merger.py`：**21/21 通过**（真的
   跑一遍 `install.sh`，装完输出里有且只有一行 agent 安装命令，是
   完整的一键命令——下载 + 合并地址 + 上报密码 + `--name CC` 都已填好，
@@ -400,10 +415,17 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   检查失败和重启失败都中止且不再上报；`register.sh` 收到
   `{"rotate": true}` 才调 `rotate.sh`，没有时不调，`rotate.sh` 缺失时
   只警告不报错）。
-- `python3 tests/test_uninstall.py`：**14/14 通过**（`uninstall.sh`、
+- `python3 tests/test_uninstall.py`：**28/28 通过**（`uninstall.sh`、
   菜单选项 4、`install.sh --uninstall`：退出码 0 且先打印成功信息再
   删自己、合并服务的文件和 nginx 转发都清干净、agent 的文件一个不动、
-  菜单选 n 取消什么都不删）。
+  菜单选 n 取消什么都不删；菜单选项 5 / `install.sh --uninstall-all`：
+  agent 先注销再删、合并服务再删、两个都清干净、只装了一个的机器只删
+  那一个不报错、菜单选 n 取消什么都不删）。
+- `python3 tests/test_uninstall_agent.py`：**16/16 通过**（`agent/uninstall-agent.sh`、
+  `agent/install-agent.sh --uninstall`：退出码 0、agent 的目录/配置/
+  选择文件/定时器/服务都清干净、注销先调合并服务的 `/unregister`
+  且用 `register.sh build-url` 拼出来的地址、注销失败也不影响卸载、
+  没配置时跳过注销、合并服务的文件一个不动、什么都没装时也不报错）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
 - **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回

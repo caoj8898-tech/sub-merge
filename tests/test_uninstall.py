@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""v3.4 tests: the merger uninstall (uninstall.sh, menu option 4,
-install.sh --uninstall).
+"""v3.5 tests: the merger uninstall (uninstall.sh, menu option 4,
+install.sh --uninstall) and uninstall-all (menu option 5,
+install.sh --uninstall-all: agent first, then the merger).
 
-The uninstall removes the merger from a host: the sub-merge.service
-unit (stop + disable + delete + daemon-reload), /opt/sub-merge
-(code), /etc/sub-merge (config + registry), the `sub` / `sub-merge`
-shortcuts, and the merger's nginx locations from the sing-box server
-block (then nginx -t and a reload). It does NOT touch the agent:
- /etc/sub-merge-agent.conf, /opt/sub-merge-agent and the agent
-service/timer stay exactly as they are.
+The merger uninstall removes the merger from a host: the
+sub-merge.service unit (stop + disable + delete + daemon-reload),
+/opt/sub-merge (code), /etc/sub-merge (config + registry), the `sub`
+/ `sub-merge` shortcuts, and the merger's nginx locations from the
+sing-box server block (then nginx -t and a reload). It does NOT touch
+the agent: /etc/sub-merge-agent.conf, /opt/sub-merge-agent and the
+agent service/timer stay exactly as they are.
+
+Uninstall-all (option 5 / --uninstall-all) runs the agent
+uninstall first (it unregisters this host from the merger, which
+only works while the merger is still running), then the merger
+uninstall. A host with only one of the two installed just removes
+that one and does not error.
 
 The uninstall script lives in /opt/sub-merge, so it deletes its
 own directory: the success message is printed BEFORE that deletion,
@@ -16,8 +23,8 @@ and the deletion is the last step — the script must print its
 message and terminate cleanly (exit 0) even though its own file
 is gone by then.
 
-Runs against a fake root (temp dir) via the UNINSTALL_* env
-overrides — no real system paths are touched.
+Runs against a fake root (temp dir) via the UNINSTALL_* and
+AGENT_* env overrides — no real system paths are touched.
 Run: python3 tests/test_uninstall.py
 """
 import json
@@ -53,9 +60,13 @@ def main():
         fake["ngx"] = os.path.join(tmp, "etc", "nginx", "conf.d",
                                    "sing-box-sub.conf")
         fake["agent_conf"] = os.path.join(tmp, "etc", "sub-merge-agent.conf")
+        fake["agent_include"] = os.path.join(tmp, "etc", "sub-merge-agent.include")
         fake["agent_dir"] = os.path.join(tmp, "opt", "sub-merge-agent")
         fake["agent_unit"] = os.path.join(tmp, "etc", "systemd", "system",
                                           "sub-merge-agent.service")
+        fake["agent_timer"] = os.path.join(tmp, "etc", "systemd", "system",
+                                           "sub-merge-agent.timer")
+        fake["install_env"] = os.path.join(tmp, "install.env")
         for d in (fake["install"], fake["conf"],
                   os.path.dirname(fake["unit"]), fake["bin"],
                   os.path.dirname(fake["ngx"]), fake["agent_dir"]):
@@ -82,12 +93,24 @@ def main():
                     "        proxy_pass http://unix:/run/sub-merge/sub-merge.sock;\n"
                     "    }\n}\n")
         with open(fake["agent_conf"], "w") as f:
-            f.write('MERGER_URL="https://dd.corg.cc.cd"\n'
-                    'REGISTER_TOKEN="reg"\nNAME="CC"\nPREFIX=""\n')
-        with open(os.path.join(fake["agent_dir"], "register.sh"), "w") as f:
-            f.write("#!/bin/bash\necho agent\n")
+            f.write('MERGER_URL="https://merger.example.com"\n'
+                    'REGISTER_TOKEN="reg-test-token-123"\nNAME="CC"\nPREFIX=""\n')
+        with open(fake["agent_include"], "w") as f:
+            f.write("node1\n")
+        # Real agent scripts (option 5 runs the real agent uninstall,
+        # which calls the real register.sh build-url for the unregister).
+        for name in ("register.sh", "rotate.sh", "uninstall-agent.sh"):
+            shutil.copy(os.path.join(ROOT, "agent", name),
+                        os.path.join(fake["agent_dir"], name))
+            os.chmod(os.path.join(fake["agent_dir"], name), 0o755)
         with open(fake["agent_unit"], "w") as f:
             f.write("[Unit]\n")
+        with open(fake["agent_timer"], "w") as f:
+            f.write("[Unit]\n")
+        with open(fake["install_env"], "w") as f:
+            f.write("WIZ_UUID='aaaaaaaa-1111-2222-3333-444444444444'\n"
+                    "WIZ_SUBSCRIBE='yes'\nWIZ_ARGO='token'\n"
+                    "WIZ_ARGO_DOMAIN='test.example.com'\n")
         return fake
 
     def fakebin(tmp):
@@ -100,9 +123,9 @@ def main():
             f.write("#!/bin/bash\necho \"nginx $@\" >> %s/nginx.log\n"
                     "exit 0\n" % tmp)
         with open(os.path.join(d, "curl"), "w") as f:
-            f.write("#!/bin/bash\n"
-                    "echo '{\"version\":\"v3.4 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
-                    "exit 0\n")
+            f.write("#!/bin/bash\necho \"curl $@\" >> %s/curl.log\n"
+                    "echo '{\"version\":\"v3.5 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "exit 0\n" % tmp)
         for name in ("systemctl", "nginx", "curl"):
             os.chmod(os.path.join(d, name), 0o755)
         return d
@@ -130,8 +153,37 @@ def main():
 
     def agent_intact(fake):
         return (os.path.exists(fake["agent_conf"])
+                and os.path.exists(fake["agent_include"])
                 and os.path.exists(os.path.join(fake["agent_dir"], "register.sh"))
-                and os.path.exists(fake["agent_unit"]))
+                and os.path.exists(os.path.join(fake["agent_dir"], "uninstall-agent.sh"))
+                and os.path.exists(fake["agent_unit"])
+                and os.path.exists(fake["agent_timer"]))
+
+    def agent_gone(fake):
+        return (not os.path.exists(fake["agent_dir"])
+                and not os.path.exists(fake["agent_conf"])
+                and not os.path.exists(fake["agent_include"])
+                and not os.path.exists(fake["agent_unit"])
+                and not os.path.exists(fake["agent_timer"]))
+
+    def agent_env(tmp, fake):
+        """AGENT_* overrides so the agent uninstall (run by menu
+        option 5 / install.sh --uninstall-all) points at the fake
+        root, plus the menu's agent-uninstall script path."""
+        return dict(AGENT_CONF=fake["agent_conf"],
+                    AGENT_INCLUDE_FILE=fake["agent_include"],
+                    AGENT_INSTALL_DIR=fake["agent_dir"],
+                    AGENT_SYSTEMD_DIR=os.path.dirname(fake["agent_unit"]),
+                    AGENT_SYSTEMCTL="systemctl",
+                    AGENT_CURL="curl",
+                    SB_INSTALL_ENV=fake["install_env"],
+                    MENU_AGENT_UNINSTALL_SH=os.path.join(
+                        fake["agent_dir"], "uninstall-agent.sh"))
+
+    def unregister_called(tmp):
+        log = read_log(tmp, "curl.log")
+        return (("https://merger.example.com/reg-test-token-123/unregister" in log)
+                and ("https://test.example.com/aaaaaaaa-1111-2222-3333-444444444444/sub/v2rayn" in log))
 
     def nginx_clean(fake):
         with open(fake["ngx"]) as f:
@@ -240,6 +292,143 @@ def main():
               merger_gone(fake), text[-2000:])
         check("install.sh --uninstall leaves the agent alone",
               agent_intact(fake), text[-2000:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # --- 5. menu option 5 with "n": cancels, removes nothing, menu survives.
+    tmp = tempfile.mkdtemp(prefix="submerge-uninstall-all-menu-n-")
+    try:
+        fake = build_fake_root(tmp)
+        env = dict(uninstall_env(tmp, fake), **agent_env(tmp, fake),
+                   MENU_CONF=os.path.join(fake["conf"], "config.json"),
+                   MENU_INSTALL_DIR=fake["install"],
+                   MENU_SOCK="/run/sub-merge/test.sock",
+                   MENU_INSTALL_ENV=fake["install_env"],
+                   MENU_INSTALLER="/nonexistent/installer.sh",
+                   MENU_REGISTER_SH=os.path.join(fake["agent_dir"], "register.sh"))
+        out = subprocess.run(["bash", os.path.join(ROOT, "menu.sh")],
+                             input="5\nn\n0\n", capture_output=True, text=True,
+                             env=env, timeout=60)
+        text = out.stdout + out.stderr
+        check("menu option 5 with 'n' cancels and removes nothing",
+              out.returncode == 0 and "已取消" in text
+              and os.path.exists(fake["install"])
+              and os.path.exists(fake["conf"])
+              and agent_intact(fake),
+              text[-2000:])
+        check("menu option 5 with 'n' does not unregister",
+              read_log(tmp, "curl.log") == "", read_log(tmp, "curl.log"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # --- 6. menu option 5 with "y": agent first (unregister), then
+    # merger; both gone, nginx clean, combined message, exit 0.
+    tmp = tempfile.mkdtemp(prefix="submerge-uninstall-all-menu-y-")
+    try:
+        fake = build_fake_root(tmp)
+        env = dict(uninstall_env(tmp, fake), **agent_env(tmp, fake),
+                   MENU_CONF=os.path.join(fake["conf"], "config.json"),
+                   MENU_INSTALL_DIR=fake["install"],
+                   MENU_SOCK="/run/sub-merge/test.sock",
+                   MENU_INSTALL_ENV=fake["install_env"],
+                   MENU_INSTALLER="/nonexistent/installer.sh",
+                   MENU_REGISTER_SH=os.path.join(fake["agent_dir"], "register.sh"))
+        out = subprocess.run(["bash", os.path.join(ROOT, "menu.sh")],
+                             input="5\ny\n", capture_output=True, text=True,
+                             env=env, timeout=60)
+        text = out.stdout + out.stderr
+        check("menu option 5 with 'y' removes merger and agent, exits 0",
+              out.returncode == 0
+              and "合并服务和 agent 都已卸载" in text
+              and merger_gone(fake) and agent_gone(fake), text[-2000:])
+        check("menu option 5 with 'y' cleans the nginx block",
+              nginx_clean(fake), open(fake["ngx"]).read())
+        check("menu option 5 unregisters the agent before removing the merger",
+              unregister_called(tmp), read_log(tmp, "curl.log"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # --- 7. menu option 5 on a host with ONLY the agent (no merger):
+    # removes just the agent, does not error.
+    tmp = tempfile.mkdtemp(prefix="submerge-uninstall-all-agentonly-")
+    try:
+        fake = build_fake_root(tmp)
+        # Strip the merger side: no merger dir/conf/unit/nginx block.
+        shutil.rmtree(fake["install"])
+        shutil.rmtree(fake["conf"])
+        os.unlink(fake["unit"])
+        os.unlink(fake["ngx"])
+        os.makedirs(fake["install"], exist_ok=True)
+        shutil.copy(os.path.join(ROOT, "uninstall.sh"),
+                    os.path.join(fake["install"], "uninstall.sh"))
+        env = dict(uninstall_env(tmp, fake), **agent_env(tmp, fake),
+                   MENU_CONF=os.path.join(tmp, "no-such-config.json"),
+                   MENU_INSTALL_DIR=fake["install"],
+                   MENU_SOCK="/run/sub-merge/test.sock",
+                   MENU_INSTALL_ENV=fake["install_env"],
+                   MENU_INSTALLER="/nonexistent/installer.sh",
+                   MENU_REGISTER_SH=os.path.join(fake["agent_dir"], "register.sh"))
+        out = subprocess.run(["bash", os.path.join(ROOT, "menu.sh")],
+                             input="5\ny\n", capture_output=True, text=True,
+                             env=env, timeout=60)
+        text = out.stdout + out.stderr
+        check("option 5 with only the agent: agent removed, exit 0, no error",
+              out.returncode == 0
+              and "合并服务和 agent 都已卸载" in text
+              and agent_gone(fake), text[-2000:])
+        check("option 5 with only the agent: unregister still called",
+              unregister_called(tmp), read_log(tmp, "curl.log"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # --- 8. menu option 5 on a host with ONLY the merger (no agent):
+    # removes just the merger, does not error.
+    tmp = tempfile.mkdtemp(prefix="submerge-uninstall-all-mergeronly-")
+    try:
+        fake = build_fake_root(tmp)
+        env = dict(uninstall_env(tmp, fake),
+                   MENU_CONF=os.path.join(fake["conf"], "config.json"),
+                   MENU_INSTALL_DIR=fake["install"],
+                   MENU_SOCK="/run/sub-merge/test.sock",
+                   MENU_INSTALL_ENV=fake["install_env"],
+                   MENU_INSTALLER="/nonexistent/installer.sh",
+                   MENU_REGISTER_SH="/nonexistent/register.sh",
+                   MENU_AGENT_UNINSTALL_SH="/nonexistent/uninstall-agent.sh")
+        out = subprocess.run(["bash", os.path.join(ROOT, "menu.sh")],
+                             input="5\ny\n", capture_output=True, text=True,
+                             env=env, timeout=60)
+        text = out.stdout + out.stderr
+        check("option 5 with only the merger: merger removed, exit 0, no error",
+              out.returncode == 0
+              and "合并服务和 agent 都已卸载" in text
+              and merger_gone(fake), text[-2000:])
+        check("option 5 with only the merger: notes the agent is absent",
+              "没装 agent" in text, text[-2000:])
+        check("option 5 with only the merger: cleans the nginx block",
+              nginx_clean(fake), open(fake["ngx"]).read())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # --- 9. install.sh --uninstall-all: non-interactive, agent first
+    # then merger, same removal as option 5.
+    tmp = tempfile.mkdtemp(prefix="submerge-uninstall-all-install-")
+    try:
+        fake = build_fake_root(tmp)
+        env = dict(uninstall_env(tmp, fake), **agent_env(tmp, fake))
+        out = subprocess.run(["bash", os.path.join(ROOT, "install.sh"),
+                              "--uninstall-all"],
+                             capture_output=True, text=True, env=env,
+                             timeout=60)
+        text = out.stdout + out.stderr
+        check("install.sh --uninstall-all exits 0, combined message",
+              out.returncode == 0
+              and "合并服务和 agent 都已卸载" in text, text[-2000:])
+        check("install.sh --uninstall-all removes merger and agent",
+              merger_gone(fake) and agent_gone(fake), text[-2000:])
+        check("install.sh --uninstall-all cleans the nginx block",
+              nginx_clean(fake), open(fake["ngx"]).read())
+        check("install.sh --uninstall-all unregisters the agent first",
+              unregister_called(tmp), read_log(tmp, "curl.log"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
