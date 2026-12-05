@@ -169,7 +169,10 @@ fi
 echo ""
 # v3.2 (2026-12-05, user request): the command prints in bold yellow
 # like the SAVE THESE block above, and the notes below it are Chinese.
-echo -e "\033[1;33m== 在其他服务器上装 agent（复制下面这行，粘贴到 CC / Oracle 上就能跑）==\033[0m"
+# The header line itself is bold green (user request 2026-12-05 14:03
+# CST: "这些字改成绿色") — green + bold is the house style for
+# highlighted text; the command line stays bold yellow.
+echo -e "\033[1;32m== 在其他服务器上装 agent（复制下面这行，粘贴到 CC / Oracle 上就能跑）==\033[0m"
 # v3.2 (2026-12-05, user request): print the agent install as a
 # COMPLETE one-liner — download + merger URL + register token
 # already filled in, nothing left to type or replace by hand.

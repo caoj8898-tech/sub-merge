@@ -315,12 +315,12 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
   选择、`--include "1-2"` 选回两个、`--include all` 清空回全部）。
-- `python3 tests/test_install_merger.py`：**9/9 通过**（v3.2 新增：真的
+- `python3 tests/test_install_merger.py`：**10/10 通过**（v3.2 新增：真的
   跑一遍 `install.sh`，装完输出里有且只有一行 agent 安装命令，是
   完整的一键命令——下载 + 合并地址 + 上报密码 + `--name CC` 都已填好，
   还写了 Oracle 改 `--name Oracle` 的说明，输出里没有任何占位符，
-  服务确实被 restart 了；跑完恢复干净；那行命令是粗体黄色，
-  和“请保存以下信息”一样，下面的说明是中文）。
+  服务确实被 restart 了；跑完恢复干净；那行命令是粗体黄色，和
+  “请保存以下信息”一样，下面的说明是中文；标题行是粗体绿色）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
 - **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回

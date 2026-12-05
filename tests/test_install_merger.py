@@ -115,6 +115,13 @@ def main():
         check("agent line is bold yellow like the SAVE THESE block",
               line.startswith("\x1b[1;33m") and line.endswith("\x1b[0m"),
               line)
+        header_lines = [ln for ln in text.splitlines()
+                        if "在其他服务器上装 agent" in ln]
+        check("header line is bold green, command stays yellow",
+              len(header_lines) == 1
+              and header_lines[0].startswith("\x1b[1;32m")
+              and header_lines[0].endswith("\x1b[0m"),
+              header_lines)
         check("notes below the command are Chinese, not English",
               "各服务器每 5 分钟上报一次" in text
               and "查看已注册的服务器" in text
