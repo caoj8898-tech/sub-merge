@@ -40,8 +40,9 @@ def b64(s):
     return base64.b64encode(s.encode()).decode()
 
 
-def run(cmd, env=None):
-    return subprocess.run(cmd, capture_output=True, text=True, env=env)
+def run(cmd, env=None, stdin=None):
+    return subprocess.run(cmd, capture_output=True, text=True,
+                          env=env, stdin=stdin)
 
 
 def main():
@@ -66,9 +67,14 @@ def main():
     tmp = tempfile.mkdtemp(prefix="submerge-install-agent-test-")
     old_conf = None
     conf_path = "/etc/sub-merge-agent.conf"
+    include_path = "/etc/sub-merge-agent.include"
+    old_include = None
     if os.path.exists(conf_path):
         with open(conf_path) as f:
             old_conf = f.read()
+    if os.path.exists(include_path):
+        with open(include_path) as f:
+            old_include = f.read()
     try:
         # --- mock subscription server: serves node links on every path
         class SubH(BaseHTTPRequestHandler):
@@ -151,7 +157,7 @@ def main():
             out = run(["bash", os.path.join(ROOT, "agent/install-agent.sh"),
                        "--merger-url", "http://127.0.0.1:%d" % merger_port,
                        "--register-token", "good-register-token",
-                       "--name", "DD"], env=env)
+                       "--name", "DD"], env=env, stdin=subprocess.DEVNULL)
             check("install-agent exits 0 with good CLI args over a bad old conf",
                   out.returncode == 0, out.stdout + out.stderr)
             saved = open(conf_path).read()
@@ -173,6 +179,70 @@ def main():
             total = json.loads(st.stdout).get("total") if st.returncode == 0 else None
             check("merger shows the DD source with 2 nodes",
                   total == 2, st.stdout)
+
+            def install(extra_args):
+                return run(["bash", os.path.join(ROOT, "agent/install-agent.sh"),
+                            "--merger-url", "http://127.0.0.1:%d" % merger_port,
+                            "--register-token", "good-register-token",
+                            "--name", "DD"] + extra_args,
+                           env=env, stdin=subprocess.DEVNULL)
+
+            def reg_include():
+                data = json.load(open(reg_path))
+                dd = [e for e in data["sources"]
+                      if e.get("server_id") == "uuid:" + UUID]
+                return dd[0].get("include") if dd else None
+
+            def status_total():
+                r = run(["curl", "-fsS",
+                         "http://127.0.0.1:%d/test-token-12345678/status"
+                         % merger_port])
+                return json.loads(r.stdout).get("total") if r.returncode == 0 else None
+
+            # --- v3.1 node selection: --include "1" picks only node1.
+            out = install(["--include", "1"])
+            check("install with --include 1 exits 0",
+                  out.returncode == 0, out.stdout + out.stderr)
+            check("include file holds only the picked name",
+                  open(include_path).read() == "node1\n",
+                  open(include_path).read() if os.path.exists(include_path) else "(missing)")
+            check("register reports only the picked node",
+                  "只并入已选的 1 个节点" in out.stdout, out.stdout)
+            check("merger registry stores include [node1]",
+                  reg_include() == ["node1"], reg_include())
+            check("merged total drops to 1 with the selection",
+                  status_total() == 1, status_total())
+
+            # --- re-run with no --include (non-TTY): keeps the pick.
+            out = install([])
+            check("re-run without --include keeps the selection",
+                  open(include_path).read() == "node1\n"
+                  and reg_include() == ["node1"]
+                  and status_total() == 1,
+                  (open(include_path).read(), reg_include(), status_total()))
+
+            # --- --include "1-2" (range) picks both nodes back.
+            out = install(["--include", "1-2"])
+            check("install with --include 1-2 exits 0",
+                  out.returncode == 0, out.stdout + out.stderr)
+            check("range include file holds both names",
+                  open(include_path).read() == "node1\nnode2\n",
+                  open(include_path).read())
+            check("merged total back to 2 with the range",
+                  status_total() == 2, status_total())
+
+            # --- --include all clears the selection (empty file).
+            out = install(["--include", "all"])
+            check("install with --include all exits 0",
+                  out.returncode == 0, out.stdout + out.stderr)
+            check("include file is empty after --include all",
+                  os.path.exists(include_path)
+                  and open(include_path).read() == "",
+                  open(include_path).read() if os.path.exists(include_path) else "(missing)")
+            check("merger registry include cleared",
+                  reg_include() == [], reg_include())
+            check("merged total stays 2 after clearing",
+                  status_total() == 2, status_total())
         finally:
             merger.terminate()
             try:
@@ -204,6 +274,14 @@ def main():
         else:
             try:
                 os.unlink(conf_path)
+            except OSError:
+                pass
+        if old_include is not None:
+            with open(include_path, "w") as f:
+                f.write(old_include)
+        else:
+            try:
+                os.unlink(include_path)
             except OSError:
                 pass
         shutil.rmtree(tmp, ignore_errors=True)

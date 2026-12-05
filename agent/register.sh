@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge agent v3.0 — report this server's subscription URL to the merger.
+# sub-merge agent v3.1 — report this server's subscription URL to the merger.
 # Runs every 5 minutes via systemd timer (sub-merge-agent.timer).
 # It reads the LOCAL sing-box install, so a tunnel-domain change, UUID
 # change or reinstall is picked up automatically — nothing is hand-typed
@@ -10,10 +10,14 @@
 #   REGISTER_TOKEN="..."                      # agent secret from the merger
 #   NAME=""      # optional display name; empty = auto-derived on the merger
 #   PREFIX=""    # optional fixed prefix; empty = auto-derived on the merger
-# Env overrides (for testing): SB_INSTALL_ENV, AGENT_CONF.
+# Node selection (v3.1): /etc/sub-merge-agent.include, one picked node
+# name per line (written by install-agent.sh); empty file = all nodes.
+# Env overrides (for testing): SB_INSTALL_ENV, AGENT_CONF,
+# AGENT_INCLUDE_FILE.
 set -u
 SB_INSTALL_ENV="${SB_INSTALL_ENV:-/etc/sing-box/install.env}"
 AGENT_CONF="${AGENT_CONF:-/etc/sub-merge-agent.conf}"
+AGENT_INCLUDE_FILE="${AGENT_INCLUDE_FILE:-/etc/sub-merge-agent.include}"
 # Optional env overrides (install-agent.sh writes them into the conf file,
 # but a one-off run can also pass them directly):
 MERGER_URL="${MERGER_URL:-}"
@@ -124,6 +128,26 @@ main() {
   payload="$(printf '{"url":"%s","name":"%s","prefix":"%s","hostname":"%s"}' \
     "$(json_escape "$url")" "$(json_escape "${NAME:-}")" \
     "$(json_escape "${PREFIX:-}")" "$(json_escape "$hostname")")"
+  # Per-server node selection (v3.1): the include file holds one
+  # picked node name per line (written by install-agent.sh).
+  # File EXISTS = the selection is managed by this server: an empty
+  # file means "all nodes" (clears any stored selection on the
+  # merger). File ABSENT = old install / never picked: send no
+  # "include" key, so the merger leaves its stored selection alone.
+  include_json=""
+  if [ -f "$AGENT_INCLUDE_FILE" ]; then
+    include_json='"include":['
+    _first=1
+    while IFS= read -r _n || [ -n "$_n" ]; do
+      [ -n "$_n" ] || continue
+      if [ "$_first" = 1 ]; then _first=0; else include_json="$include_json,"; fi
+      include_json="$include_json\"$(json_escape "$_n")\""
+    done < "$AGENT_INCLUDE_FILE"
+    include_json="$include_json]"
+  fi
+  if [ -n "$include_json" ]; then
+    payload="${payload%\}},${include_json}}"
+  fi
   # Same-host shortcut: if the merger lives on THIS server, talk to it
   # over its Unix socket instead of going out to Cloudflare and back
   # through the tunnel. DD proved the round-trip can fail: its agent
@@ -172,6 +196,9 @@ main() {
   fi
   if [ "$code" = "200" ] && grep -q '"ok": *true' /tmp/sub-merge-register.out 2>/dev/null; then
     echo "sub-merge-agent: registered $url"
+    if [ -f "$AGENT_INCLUDE_FILE" ] && [ -s "$AGENT_INCLUDE_FILE" ]; then
+      echo "sub-merge-agent: 只并入已选的 $(grep -c . "$AGENT_INCLUDE_FILE") 个节点（其余节点不进合并订阅）"
+    fi
     rm -f /tmp/sub-merge-register.out /tmp/sub-merge-register.err
     return 0
   fi

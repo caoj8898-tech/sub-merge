@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""v3.0 tests: auto-registration, tunnel-change update, stale expiry,
+"""v3.1 tests: auto-registration, tunnel-change update, stale expiry,
 unregister, bad URL / wrong token rejection, manual+registered merge,
-and agent build_sub_url from a fake install.env.
+per-server node selection (include), and agent build_sub_url from a
+fake install.env.
 No real servers / UUIDs. Run: python3 tests/test_v3.py
 """
 import base64
@@ -402,6 +403,134 @@ def main():
               len(bare) == 1 and bare[0]["url"].endswith("/sub")
               and "/sub/v2rayn" not in bare[0]["url"], bare)
         bare_srv.shutdown()
+        # server_close() matters: shutdown() alone leaves the listening
+        # socket open with nobody accepting, so the merger's next fetch
+        # of this (now dead) source hangs until its 5s timeout instead
+        # of failing fast with connection-refused.
+        bare_srv.server_close()
+
+        # 16. Per-server node selection (v3.1): the agent sends the
+        # names the user picked; the merger merges only those.
+        MOCK_LINKS[26308] = [
+            "vless://u@10.8.0.1:443?encryption=none#%3CJ%3E%20VLESS-WS-TLS",
+            "trojan://pw@10.8.0.2:8890?security=tls#%3CJ%3E%20Trojan-TLS",
+            "hysteria2://s@10.8.0.3:8884?insecure=1#%3CJ%3E%20Hysteria2"]
+        serve(26308)
+        inc_url = "http://127.0.0.1:26308/uuid-inc/sub"
+        code, body = req("POST", reg + "/register",
+                         {"name": "INC", "url": inc_url,
+                          "include": ["<J> VLESS-WS-TLS"]})
+        check("register with include -> 200", code == 200, (code, body))
+        code, body = req("GET", base + "/status")
+        st = json.loads(body)
+        inc = [s for s in st["sources"] if s["name"] == "INC"]
+        check("include source merges only the picked node (3 + 1 = 4)",
+              st["total"] == 4 and len(inc) == 1
+              and inc[0]["count"] == 3 and inc[0]["kept"] == 1
+              and inc[0]["include"] == ["<J> VLESS-WS-TLS"]
+              and inc[0]["missing"] == [], st)
+        code, body = req("GET", base + "/sub")
+        merged = base64.b64decode(body).decode()
+        check("merged sub has the picked node, not the others",
+              "10.8.0.1" in merged and "10.8.0.2" not in merged
+              and "10.8.0.3" not in merged, merged)
+
+        # Re-register WITHOUT the include key (old agent): the stored
+        # selection must survive, not be wiped.
+        code, body = req("POST", reg + "/register",
+                         {"name": "INC", "url": inc_url})
+        check("re-register without include -> 200", code == 200, (code, body))
+        code, body = req("GET", base + "/status")
+        st = json.loads(body)
+        inc = [s for s in st["sources"] if s["name"] == "INC"]
+        check("selection survives a re-register without include",
+              st["total"] == 4 and inc[0]["include"] == ["<J> VLESS-WS-TLS"], st)
+
+        # Re-register with include [] clears the selection (all nodes).
+        code, body = req("POST", reg + "/register",
+                         {"name": "INC", "url": inc_url, "include": []})
+        code, body = req("GET", base + "/status")
+        st = json.loads(body)
+        inc = [s for s in st["sources"] if s["name"] == "INC"]
+        check("include [] clears the selection (3 + 3 = 6)",
+              st["total"] == 6 and inc[0]["include"] == []
+              and inc[0]["kept"] == 3, st)
+
+        # A selected name that is gone from the subscription is
+        # reported as missing, not silently dropped.
+        code, body = req("POST", reg + "/register",
+                         {"name": "INC", "url": inc_url,
+                          "include": ["<J> VLESS-WS-TLS", "<J> 已删除的节点"]})
+        code, body = req("GET", base + "/status")
+        st = json.loads(body)
+        inc = [s for s in st["sources"] if s["name"] == "INC"]
+        check("missing selected name reported in status",
+              st["total"] == 4 and inc[0]["kept"] == 1
+              and inc[0]["missing"] == ["<J> 已删除的节点"], st)
+
+        # A node added AFTER the selection is NOT auto-included.
+        MOCK_LINKS[26308].append(
+            "vless://u@10.8.0.4:443?encryption=none#%3CJ%3E%20%E6%96%B0%E5%8D%8F%E8%AE%AE")
+        code, body = req("POST", reg + "/register",
+                         {"name": "INC", "url": inc_url,
+                          "include": ["<J> VLESS-WS-TLS"]})
+        code, body = req("GET", base + "/status")
+        st = json.loads(body)
+        inc = [s for s in st["sources"] if s["name"] == "INC"]
+        check("new node stays out until re-picked (count 4, kept 1)",
+              st["total"] == 4 and inc[0]["count"] == 4
+              and inc[0]["kept"] == 1, st)
+        code, body = req("GET", base + "/sub")
+        merged = base64.b64decode(body).decode()
+        check("new node absent from merged sub",
+              "10.8.0.4" not in merged, merged)
+
+        # include must be a list of names.
+        code, body = req("POST", reg + "/register",
+                         {"name": "INC", "url": inc_url,
+                          "include": "<J> VLESS-WS-TLS"})
+        check("include as a plain string -> 400", code == 400, (code, body))
+
+        # --list-nodes prints the subscription's node names, numbered.
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "sub_merge.py"),
+                              "--list-nodes", inc_url],
+                             capture_output=True, text=True)
+        check("--list-nodes lists numbered names",
+              out.returncode == 0 and out.stdout == (
+                  "1) <J> VLESS-WS-TLS\n2) <J> Trojan-TLS\n"
+                  "3) <J> Hysteria2\n4) <J> 新协议\n"), out.stdout)
+
+        # node_name(): fragment (percent-decoded), vmess ps, no name.
+        sys.path.insert(0, ROOT)
+        from sub_merge import node_name, _apply_include
+        vmess = "vmess://" + b64(json.dumps(
+            {"ps": "<J> VMess-WS-TLS", "v": "2"}, ensure_ascii=False))
+        check("node_name decodes vmess ps",
+              node_name(vmess) == "<J> VMess-WS-TLS", node_name(vmess))
+        check("node_name decodes percent-encoded fragment",
+              node_name("vless://u@1.1.1.1:443#%3CJ%3E%20VLESS-WS-TLS")
+              == "<J> VLESS-WS-TLS")
+        check("node_name is empty for a nameless link",
+              node_name("trojan://pw@1.1.1.1:443") == "")
+        kept, missing = _apply_include(
+            ["vless://u@1.1.1.1:443#%3CJ%3E%20A",
+             "vless://u@1.1.1.1:444#%3CJ%3E%20B"], ["<J> B"])
+        check("_apply_include keeps only the picked name",
+              len(kept) == 1 and node_name(kept[0]) == "<J> B"
+              and missing == [], (kept, missing))
+
+        # Manual config source with include: filtered the same way.
+        from sub_merge import Merger
+        m2 = Merger({"cache_ttl": 60, "timeout": 5, "stale_seconds": 900,
+                     "registry_file": os.path.join(tmp, "reg2.json"),
+                     "sources": [{"name": "M2", "url": inc_url,
+                                  "include": ["<J> Trojan-TLS"]}]})
+        _, plain2, stats2 = m2.merged()
+        check("manual source with include merges only the picked node",
+              plain2.count("://") == 1 and "10.8.0.2" in plain2
+              and stats2[0]["include"] == ["<J> Trojan-TLS"]
+              and stats2[0]["count"] == 4 and stats2[0]["kept"] == 1,
+              (plain2, stats2))
     finally:
         proc.terminate()
         try:

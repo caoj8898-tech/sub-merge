@@ -70,7 +70,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.0 (2026.12.05)"
+VERSION = "v3.1 (2026.12.05)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
 # #profile-title show this as the subscription name when adding it.
@@ -572,6 +572,49 @@ def qr_text(text):
     return "\n".join(rows)
 
 
+def node_name(link):
+    """Display name of one node link ('' if it has none).
+
+    Fragment after '#' (percent-decoded) for most schemes; the "ps"
+    field inside the base64 JSON for vmess://. This is the name the
+    user sees in the client — and the name a per-server node
+    selection matches against (see _apply_include).
+    """
+    if link.startswith("vmess://"):
+        rest = link[len("vmess://"):]
+        if "#" in rest:
+            rest = rest.split("#", 1)[0]
+        try:
+            return json.loads(b64_decode_loose(rest).decode(
+                "utf-8", "replace")).get("ps") or ""
+        except Exception:
+            return ""
+    if "#" in link:
+        return urllib.parse.unquote(link.split("#", 1)[1])
+    return ""
+
+
+def _apply_include(links, include):
+    """Filter node links to a per-server selection.
+
+    include is a list of node names (from the agent's interactive
+    pick, or a manual source's "include" in config.json). Empty /
+    None = no filter, keep everything. Returns (kept_links,
+    missing_names): a selected name that matches no link this fetch
+    is "missing" — e.g. the protocol was removed on that server —
+    so /status can say so instead of silently dropping it. A node
+    added on the server AFTER the selection is NOT in the list and
+    stays out until the user re-picks (confirmed 2026-12-05).
+    """
+    if not include:
+        return list(links), []
+    want = set(include)
+    kept = [ln for ln in links if node_name(ln) in want]
+    found = {node_name(ln) for ln in links}
+    missing = [n for n in include if n not in found]
+    return kept, missing
+
+
 def rename_link(link, prefix):
     """Prefix a node name with [CC] / [DD] / [123.59] etc.
 
@@ -721,6 +764,21 @@ class Merger:
                 "last_seen": now,
                 "last_count": len(links),
             }
+            # Per-server node selection (v3.1): the agent sends the
+            # names the user picked at install time. "include" present
+            # = the selection is managed by this server: a non-empty
+            # list sets the allowlist, an empty list clears it (all
+            # nodes). Key ABSENT (old agent) = leave the stored
+            # selection alone, so an old agent re-reporting can never
+            # silently wipe a selection.
+            if "include" in data:
+                inc = data["include"]
+                if not isinstance(inc, list) or \
+                        not all(isinstance(x, str) for x in inc):
+                    raise ValueError("include must be a list of node names")
+                entry["include"] = [x.strip() for x in inc if x.strip()]
+            else:
+                entry["include"] = list(old.get("include") or [])
             self.registry[sid] = entry
             if self._prune_registry(now):
                 pass
@@ -751,7 +809,8 @@ class Merger:
         now = time.time()
         manual = [{"url": s["url"], "name": s.get("name", ""),
                    "prefix": s.get("prefix", ""), "source": "manual",
-                   "hostname": s.get("hostname", "")}
+                   "hostname": s.get("hostname", ""),
+                   "include": list(s.get("include") or [])}
                   for s in self.config.get("sources", [])
                   if isinstance(s, dict) and s.get("url")]
         fresh, stale = [], []
@@ -762,6 +821,7 @@ class Merger:
                     "source": "registered",
                     "hostname": e.get("hostname", ""),
                     "server_id": e["server_id"],
+                    "include": list(e.get("include") or []),
                     "last_seen": e.get("last_seen", 0),
                     "last_count": e.get("last_count", 0)}
             age = now - float(e.get("last_seen", 0))
@@ -810,8 +870,10 @@ class Merger:
                 name = entry["name"]
                 try:
                     links = self.fetch_source(src)
+                    kept_links, missing = _apply_include(
+                        links, src.get("include"))
                     kept = 0
-                    for ln in links:
+                    for ln in kept_links:
                         if ln in seen:
                             continue
                         seen.add(ln)
@@ -823,7 +885,9 @@ class Merger:
                                   "hostname": entry.get("hostname", ""),
                                   "last_seen_age": entry.get("last_seen_age"),
                                   "ok": True, "count": len(links),
-                                  "kept": kept, "error": ""})
+                                  "kept": kept, "error": "",
+                                  "include": list(src.get("include") or []),
+                                  "missing": missing})
                 except Exception as e:  # one dead source must not kill the merge
                     stats.append({"name": name, "prefix": prefix,
                                   "derived_from": entry["derived_from"],
@@ -831,7 +895,9 @@ class Merger:
                                   "hostname": entry.get("hostname", ""),
                                   "last_seen_age": entry.get("last_seen_age"),
                                   "ok": False, "count": 0, "kept": 0,
-                                  "error": str(e)[:200]})
+                                  "error": str(e)[:200],
+                                  "include": list(src.get("include") or []),
+                                  "missing": []})
             # Stale registered sources: not merged, but visible in /status
             # so a silent server is noticed instead of silently vanishing.
             for item in stale:
@@ -842,12 +908,31 @@ class Merger:
                               "last_seen_age": item.get("last_seen_age"),
                               "ok": False, "count": 0, "kept": 0,
                               "error": "stale: no report for %ds (agent down / tunnel changed?)"
-                                       % item.get("last_seen_age", 0)})
+                                       % item.get("last_seen_age", 0),
+                              "include": list(item.get("include") or []),
+                              "missing": []})
             plain = "\n".join(all_links) + ("\n" if all_links else "")
             b64 = base64.b64encode(plain.encode("utf-8")).decode("ascii")
             result = (b64, plain, stats)
             self.cached = (now,) + result
             return result
+
+
+def stat_summary(s):
+    """One-line count text for / and /status: 'N 个节点', or with a
+    per-server selection '已选 X / 共 Y 个节点' (+ which selected
+    names vanished from the subscription, if any)."""
+    if not s["ok"]:
+        return "失败：%s" % (s["error"] or "?")
+    if s.get("include"):
+        text = "已选 %d / 共 %d 个节点" % (s["kept"], s["count"])
+        if s.get("missing"):
+            names = "、".join(s["missing"][:3])
+            if len(s["missing"]) > 3:
+                names += " 等 %d 个" % len(s["missing"])
+            text += "（已选的 %s 不在订阅里了）" % names
+        return text
+    return "%d 个节点" % s["count"]
 
 
 def _random_token(nbytes=24):
@@ -1056,8 +1141,7 @@ def make_handler(merger, token, register_token):
                 rows = "".join(
                     "<li>[%s] %s：%s</li>" % (
                         html.escape(s["prefix"]), html.escape(s["name"]),
-                        ("%d 个节点" % s["count"]) if s["ok"]
-                        else ("失败：%s" % html.escape(s["error"] or "?")))
+                        html.escape(stat_summary(s)))
                     for s in stats)
                 page = (
                     "<html><head><meta charset=utf-8><title>sub-merge %s</title></head>"
@@ -1087,8 +1171,7 @@ def make_handler(merger, token, register_token):
                                 "<li>[%s] %s：%s%s</li>" % (
                                     html.escape(s["prefix"]),
                                     html.escape(s["name"]),
-                                    ("%d 个节点" % s["count"]) if s["ok"]
-                                    else ("失败：%s" % html.escape(s["error"] or "?")),
+                                    html.escape(stat_summary(s)),
                                     ("，上次上报 %d 秒前" % s["last_seen_age"])
                                     if s.get("last_seen_age") is not None else "")
                                 for s in stats)
@@ -1190,6 +1273,8 @@ def main():
                     help="override config listen, e.g. unix:/tmp/sub-merge.sock or tcp:127.0.0.1:25900")
     ap.add_argument("--qr-text", default=None, metavar="URL",
                     help="print the QR code for URL as terminal text and exit (used by install.sh)")
+    ap.add_argument("--list-nodes", default=None, metavar="URL",
+                    help="print this subscription's node names, numbered, and exit (used by install-agent.sh to let the user pick nodes)")
     args = ap.parse_args()
     if args.qr_text is not None:
         out = qr_text(args.qr_text)
@@ -1197,6 +1282,16 @@ def main():
             print("qr too long\n", file=sys.stderr)
             return 1
         print(out)
+        return 0
+    if args.list_nodes is not None:
+        try:
+            links = Merger({"cache_ttl": 60, "timeout": 8}).fetch_source(
+                {"url": args.list_nodes})
+        except Exception as e:
+            print("list-nodes failed: %s" % e, file=sys.stderr)
+            return 1
+        for i, ln in enumerate(links, 1):
+            print("%d) %s" % (i, node_name(ln)))
         return 0
     cfg = load_config(args.config)
     if args.listen:
