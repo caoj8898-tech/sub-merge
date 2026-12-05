@@ -84,9 +84,9 @@ systemctl status sub-merge.service --no-pager -l | head -n 20
 TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['token'])")"
 REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['register_token'])")"
 # Where does this server's own subscription live? (for the printed URLs)
-# install.env stores values quoted, e.g. WIZ_ARGO_DOMAIN='dd.corg.cc.cd' —
+# install.env stores values quoted, e.g. WIZ_ARGO_DOMAIN='sub.example.com' —
 # strip the surrounding quotes or the printed URLs (and self-register)
-# end up as https://'dd.corg.cc.cd'/... which no browser/client accepts.
+# end up as https://'sub.example.com'/... which no browser/client accepts.
 TUNNEL_DOMAIN="$(grep -E '^WIZ_ARGO_DOMAIN=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || echo "")"
 TUNNEL_DOMAIN="${TUNNEL_DOMAIN%\"}"; TUNNEL_DOMAIN="${TUNNEL_DOMAIN#\"}"
 TUNNEL_DOMAIN="${TUNNEL_DOMAIN%\'}"; TUNNEL_DOMAIN="${TUNNEL_DOMAIN#\'}"

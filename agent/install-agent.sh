@@ -5,7 +5,7 @@
 # every 5 minutes; tunnel-domain / UUID changes need no manual edit.
 #
 # Usage:
-#   bash install-agent.sh --merger-url https://dd.corg.cc.cd \
+#   bash install-agent.sh --merger-url https://<你的合并服务域名> \
 #                         --register-token <secret-from-merger-install>
 #   Optional: --name CC --prefix CC
 #   --include "1,3" (or "all"): pick which local nodes enter the merge
@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1"; exit 1 ;;
   esac
 done
-[ -n "$MERGER_URL" ] || { printf 'Merger URL (e.g. https://dd.corg.cc.cd): '; read -r MERGER_URL; }
+[ -n "$MERGER_URL" ] || { printf 'Merger URL (e.g. https://sub.example.com): '; read -r MERGER_URL; }
 [ -n "$REGISTER_TOKEN" ] || { printf 'Register token (from the merger install output): '; read -r REGISTER_TOKEN; }
 [ -n "$MERGER_URL" ] && [ -n "$REGISTER_TOKEN" ] || { echo "merger URL and register token are both required"; exit 1; }
 MERGER_URL="${MERGER_URL%/}"

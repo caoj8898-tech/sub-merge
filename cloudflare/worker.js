@@ -12,7 +12,7 @@
  *        TOKEN   = a long random string (the merged link's password)
  *        SOURCES = JSON array, one entry per server, e.g.
  *      [{"name":"CC","url":"https://<try-domain>.trycloudflare.com/<UUID>/sub"},
- *       {"name":"DD","url":"https://dd.corg.cc.cd/<UUID>/sub"},
+ *       {"name":"DD","url":"https://sub.example.com/<UUID>/sub"},
  *       {"name":"Oracle","url":"https://<oracle-tunnel>/<UUID>/sub"}]
  *      A source needs NO name at all - see derivePrefix(): without one
  *      the prefix is auto-derived from the subscription URL (domain

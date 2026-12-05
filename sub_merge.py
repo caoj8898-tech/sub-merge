@@ -21,7 +21,7 @@ v3.0 is registration-based (see README "v3.0 自动版"):
 Each 40版 server serves its admin subscription as base64 of a plain-text
 list, one node link per line:
     http(s)://<host>:<port>/<UUID>/sub/v2rayn
-e.g. https://dd.corg.cc.cd/<UUID>/sub/v2rayn  (via the fixed Argo tunnel)
+e.g. https://sub.example.com/<UUID>/sub/v2rayn  (via the fixed Argo tunnel)
 or   http://<server-IP>:8080/<UUID>/sub/v2rayn (direct)
 
 This service fetches those source subscriptions live on every request
@@ -129,7 +129,7 @@ def derive_prefix(src, index):
         (IPv6: last hextet).
       - *.trycloudflare.com: first 12 chars of the random subdomain,
         e.g. age-unsigned-sail-tract -> "age-unsigned".
-      - any other domain: first label, e.g. dd.corg.cc.cd -> "dd",
+      - any other domain: first label, e.g. dd.example.com -> "dd",
         cf.xreak.top -> "cf".
     Returns (prefix, derived_from) where derived_from is one of
     "prefix" / "name" / "url-ip" / "url-tunnel" / "url-host" / "fallback".

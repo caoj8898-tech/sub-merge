@@ -6,7 +6,7 @@
 # here except the merger address + register secret, set once at install.
 #
 # Config: /etc/sub-merge-agent.conf  (created by install-agent.sh)
-#   MERGER_URL="https://dd.corg.cc.cd"        # merger host, no trailing /
+#   MERGER_URL="https://<你的合并服务域名>"        # merger host, no trailing /
 #   REGISTER_TOKEN="..."                      # agent secret from the merger
 #   NAME=""      # optional display name; empty = auto-derived on the merger
 #   PREFIX=""    # optional fixed prefix; empty = auto-derived on the merger
