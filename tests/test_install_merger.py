@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of install.sh's printed agent one-liner (v3.6).
+"""End-to-end test of install.sh's printed agent one-liner (v3.7).
 
 The merger install must print the agent install as a COMPLETE
 one-liner — download + merger URL + register token already filled
@@ -96,7 +96,7 @@ def main():
                     "    json.dump(c, open(p, 'w'), indent=2)\n")
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\n"
-                    "echo '{\"version\":\"v3.6 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "echo '{\"version\":\"v3.7 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
                     "exit 0\n")
         # Fake ss, mode-controlled by tmp/ss-mode: "nginx" reports
         # nginx listening on 8080 (nginx usable); "other" reports

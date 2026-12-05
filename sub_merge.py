@@ -70,20 +70,28 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.6 (2026.12.05)"
+VERSION = "v3.7 (2026.12.05)"
 PROFILE_TITLE = "合并订阅"
-# base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
-# #profile-title show this as the subscription name when adding it.
+# base64 of "合并订阅" (UTF-8): the Profile-Title HTTP header below
+# carries it in base64: form (headers must stay ASCII) for
+# Hiddify / Clash / Marzban-style clients.
 PROFILE_TITLE_B64 = "5ZCI5bm26K6i6ZiF"
 # URL fragment with the same name, percent-encoded. The fragment is
 # never sent to the server (browsers / clients strip it before the
 # request), but clients that do NOT read the Profile-Title header —
 # v2rayNG, NekoBox, SagerNet and most others — use the text after '#'
-# in the subscription URL as the subscription's name. That is the
-# mechanism that actually names the subscription in those clients;
-# the header and the #profile-title line below cover Hiddify / Clash
-# style clients that do read them.
+# in the subscription URL as the subscription's name.
 PROFILE_TITLE_FRAG = "%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85"  # 合并订阅
+# The in-content name is a plain "#profile-title: 合并订阅" line
+# (UTF-8, NOT base64:). Most clients read the profile name from the
+# subscription content itself — Shadowrocket, Karing, Surge,
+# Quantumult X, v2rayNG, Clash and the rest all take a plain
+# "#profile-title: <name>" line — but Shadowrocket does NOT
+# understand the "base64:" prefix form, so a base64: line leaves the
+# subscription nameless there (2026-12-05, user report). Plain text
+# is also what Clash / Hiddify read, so one plain line covers the
+# most clients; the base64: form survives only in the HTTP header
+# above (ASCII-safe there).
 # Response headers for /<TOKEN>/sub and /<TOKEN>/sub.txt.
 # Profile-Title is the first-priority name in Hiddify / Clash /
 # Marzban-style clients; Content-Disposition filename is the
@@ -1362,10 +1370,12 @@ def make_handler(merger, token, register_token):
                         return
                     # #profile-title is the in-content name: clients that
                     # decode the subscription see it as the profile name.
-                    # The HTTP headers below are the first-priority name
+                    # Plain text (not base64:) so Shadowrocket, Karing,
+                    # Surge, Quantumult X and the rest all read it; the
+                    # HTTP headers below are the first-priority name
                     # (Hiddify / Clash / Marzban style).
-                    titled = "#profile-title: base64:%s\n%s" % (
-                        PROFILE_TITLE_B64, plain)
+                    titled = "#profile-title: %s\n%s" % (
+                        PROFILE_TITLE, plain)
                     self._send(200, titled, "text/plain; charset=utf-8",
                                extra_headers=_PROFILE_HEADERS)
                 else:
@@ -1373,8 +1383,8 @@ def make_handler(merger, token, register_token):
                     if "text/html" in (self.headers.get("Accept") or ""):
                         total = len([ln for ln in plain.splitlines()
                                      if ln.strip()])
-                        titled_plain = "#profile-title: base64:%s\n%s" % (
-                            PROFILE_TITLE_B64, plain)
+                        titled_plain = "#profile-title: %s\n%s" % (
+                            PROFILE_TITLE, plain)
                         titled_b64 = base64.b64encode(
                             titled_plain.encode("utf-8")).decode("ascii")
                         page = (
@@ -1392,8 +1402,8 @@ def make_handler(merger, token, register_token):
                                 html.escape(titled_b64)))
                         self._send(200, page, "text/html; charset=utf-8")
                         return
-                    titled_plain = "#profile-title: base64:%s\n%s" % (
-                        PROFILE_TITLE_B64, plain)
+                    titled_plain = "#profile-title: %s\n%s" % (
+                        PROFILE_TITLE, plain)
                     titled_b64 = base64.b64encode(
                         titled_plain.encode("utf-8")).decode("ascii")
                     self._send(200, titled_b64, "text/plain; charset=utf-8",

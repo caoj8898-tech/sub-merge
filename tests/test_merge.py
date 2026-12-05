@@ -149,7 +149,7 @@ def main():
                  if ln.strip() and not ln.startswith("#")]
         checks.append(("first decoded line is #profile-title 合并订阅",
                        merged.splitlines()[0]
-                       == "#profile-title: base64:5ZCI5bm26K6i6ZiF",
+                       == "#profile-title: 合并订阅",
                        merged.splitlines()[:1]))
         checks.append(("merged decodes to 6 links", len(lines) == 6, lines))
         import urllib.parse as _up
@@ -177,7 +177,7 @@ def main():
                             if ln.strip() and not ln.startswith("#")]) == 6))
         checks.append(("plain-text endpoint starts with #profile-title",
                        body.decode().splitlines()[0]
-                       == "#profile-title: base64:5ZCI5bm26K6i6ZiF"))
+                       == "#profile-title: 合并订阅"))
         # QR: /<TOKEN>/qr returns a small SVG that actually decodes
         # (checked for content here; full decode is in test_qr.py).
         status, body = get(base + "/qr")

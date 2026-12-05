@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v3.6 tests: the merger uninstall (uninstall.sh, menu option 4,
+"""v3.7 tests: the merger uninstall (uninstall.sh, menu option 4,
 install.sh --uninstall) and uninstall-all (menu option 5,
 install.sh --uninstall-all: agent first, then the merger).
 
@@ -124,7 +124,7 @@ def main():
                     "exit 0\n" % tmp)
         with open(os.path.join(d, "curl"), "w") as f:
             f.write("#!/bin/bash\necho \"curl $@\" >> %s/curl.log\n"
-                    "echo '{\"version\":\"v3.6 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "echo '{\"version\":\"v3.7 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
                     "exit 0\n" % tmp)
         for name in ("systemctl", "nginx", "curl"):
             os.chmod(os.path.join(d, name), 0o755)

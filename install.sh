@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.6 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.7 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -84,7 +84,7 @@ if [ "$DO_UNINSTALL_ALL" = "1" ]; then
   UNINSTALL_ALL=1 exec bash "$DIR/uninstall.sh"
 fi
 
-echo "== sub-merge v3.6 install =="
+echo "== sub-merge v3.7 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.

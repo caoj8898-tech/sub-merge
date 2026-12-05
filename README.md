@@ -1,4 +1,4 @@
-# sub-merge v3.6 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.7 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -124,7 +124,7 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
 手动源永不过期。能装 agent 的服务器不用写在这里。
 
-## 管理菜单（v3.6）
+## 管理菜单（v3.7）
 
 在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
 `/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
@@ -300,14 +300,19 @@ POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务�
    段；`#` 后面的内容发请求时自动去掉，服务器收不到，不影响拉取。
    状态页、二维码页、安装时打印的链接都带这段。
 2. 响应头 `Profile-Title: base64:5ZCI5bm26K6i6ZiF`
-   （Hiddify / Clash / Marzban 等认这个头）；
+   （Hiddify / Clash / Marzban 等认这个头；头里只能放 ASCII，
+   所以用 base64 形式）；
 3. 响应头 `Content-Disposition: attachment; filename*=UTF-8''%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85.txt`
    （认 `filename*` 的客户端用它）；
-4. 订阅内容第一行 `#profile-title: base64:5ZCI5bm26K6i6ZiF`
-   （解开 base64 后第一行就是它，认内容里这行的客户端用它）。
+4. 订阅内容第一行 `#profile-title: 合并订阅`（明文，不是 base64:）
+   （解开 base64 后第一行就是它，认内容里这行的客户端用它——
+   小火箭、Karing、Surge、Quantumult X、v2rayNG、Clash 等都认
+   这一行；v3.7 之前这里是 `base64:` 形式，小火箭不认，前缀
+   读不到就显示不出名字，2026-12-05 用户实测发现后改成明文）。
 
 2026-12-05 实测：只做第 2–4 层不够——v2rayNG 这类客户端不读
 响应头，备注名出不来；加上第 1 层的 `#` 片段后才真正自动命名。
+小火箭则是不认第 4 层的 `base64:` 写法，改成明文后才显示。
 
 注意：已经加进客户端的旧订阅不会自动改名——客户端只在**新添加**
 时读这些名字，刷新时保留你已有的名字。想看到“合并订阅”，把旧的
@@ -349,7 +354,8 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 ## 测试结果（本地模拟，2026-12-05）
 
 - `python3 tests/test_merge.py`：**20/20 通过**（含 Profile-Title 头、
-  `#profile-title` 行、`/qr`、状态页二维码、URL `#` 备注名）。
+  `#profile-title` 行（v3.7 起是明文 `#profile-title: 合并订阅`，小火箭、
+  Karing 等都认）、`/qr`、状态页二维码、URL `#` 备注名）。
 - `python3 tests/test_qr.py`：**29/29 通过**（zbar 真扫解码，合并链接
   58 字符、100 字符、临时隧道长域名、带 `#合并订阅` 的 95 字符链接都通过；
   终端二维码 `qr_text` 反向解析回矩阵，和网页 SVG 的矩阵完全一致，
