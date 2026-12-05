@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local test for sub-merge v1.0 — no real servers, no real UUIDs.
+"""Local test for sub-merge v2.0 — no real servers, no real UUIDs.
 
 Spins up 3 mock subscription servers (CC / DD / Oracle) serving the
 exact format 40版 serves (base64 of one link per line), plus a 4th
@@ -90,7 +90,7 @@ def main():
     serve(mock_handler(MOCK["oracle"]), 26103)
     # 26104: nothing listening -> dead source
     cfg = {
-        "host": "127.0.0.1", "port": 26100, "cache_ttl": 60, "timeout": 5,
+        "listen": "tcp:127.0.0.1:26100", "cache_ttl": 60, "timeout": 5,
         "token": "test-token-12345678",
         "sources": [
             {"name": "CC", "prefix": "CC",

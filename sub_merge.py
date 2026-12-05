@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sub-merge v1.0 — merge several sing-box v1.0.40 subscriptions into one.
+"""sub-merge v2.0 — merge several sing-box v1.0.40 subscriptions into one.
 
 Each 40版 server serves its admin subscription as base64 of a plain-text
 list, one node link per line:
@@ -8,13 +8,31 @@ e.g. https://dd.corg.cc.cd/<UUID>/sub  (via the fixed Argo tunnel)
 or   http://<server-IP>:8080/<UUID>/sub (direct)
 
 This service fetches those source subscriptions live on every request
-(cached 60s), renames every node with its server prefix so the three
-servers' identically-named "<J> ..." nodes stay distinguishable, dedupes,
-and serves ONE merged subscription:
+(cached 60s), renames every node with its server prefix so identically
+named "<J> ..." nodes stay distinguishable, dedupes, and serves ONE
+merged subscription:
 
     https://<merged-host>/<TOKEN>/sub        (base64, v2rayn format)
     https://<merged-host>/<TOKEN>/sub.txt    (plain text, one link/line)
     https://<merged-host>/<TOKEN>/status     (per-source counts / errors)
+
+v2.0 changes (2026-12-05, user review):
+  1. Unknown servers: a source needs NO name at all. The prefix is
+     resolved in this order — explicit `prefix`, then `name`, then
+     auto-derived from the subscription URL (see derive_prefix()).
+     Two sources resolving to the same prefix get -2, -3, ... and
+     /status shows the prefix actually used + where it came from,
+     so an unknown server is always identifiable and renamable.
+  2. No port conflict: default listen is a Unix socket
+     (/run/sub-merge/sub-merge.sock), NOT a TCP port — there is
+     nothing for sing-box / s-ui / nginx to collide with, and no
+     node can ever be broken by the merger taking its port (or the
+     reverse). TCP is only a fallback: if the configured port is
+     busy, the server walks to the next free port OUTSIDE the
+     node-port ranges (never 20390-29023, the s-ui xray range that
+     25900 sits inside), and logs the port it actually uses.
+  3. A Cloudflare Worker version with the same merge logic lives
+     in cloudflare/worker.js — no VPS, no port, no install at all.
 
 Stdlib only — no pip install, no dependencies (same approach as corg-panel).
 Run:  python3 sub_merge.py --config config.json
@@ -23,6 +41,9 @@ Config: see config.example.json. Never commit a config with real URLs.
 import base64
 import json
 import os
+import re
+import socket
+import socketserver
 import sys
 import threading
 import time
@@ -31,8 +52,94 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v1.0 (2026.12.05)"
+VERSION = "v2.0 (2026.12.05)"
 DEFAULT_CONFIG = "config.json"
+DEFAULT_SOCKET = "/run/sub-merge/sub-merge.sock"
+
+# Ports the merger must never pick when auto-selecting a TCP port:
+# s-ui's xray inbounds live in 20390-29023 (25900 is inside that range),
+# plus the ports our own stack already uses.
+RESERVED_PORTS = {8080, 25800, 25900, 9527, 5887, 2095, 2096, 35957, 35410}
+RESERVED_RANGES = [(20390, 29023)]
+
+
+def is_reserved_port(port):
+    if port in RESERVED_PORTS:
+        return True
+    return any(lo <= port <= hi for lo, hi in RESERVED_RANGES)
+
+
+def sanitize_prefix(raw):
+    """Keep a short, display-safe prefix: letters/digits/CJK/-/_/. only."""
+    s = (raw or "").strip()
+    s = re.sub(r"[\[\]]", "", s)
+    s = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]+", "-", s)
+    s = re.sub(r"-+", "-", s).strip("-._")
+    return s[:12]
+
+
+def derive_prefix(src, index):
+    """Resolve one source's display prefix + where it came from.
+
+    Order: explicit `prefix` > `name` > auto from the sub URL.
+    Auto rules (same in cloudflare/worker.js — keep them in sync):
+      - IP host: last two octets, e.g. 107.174.123.59 -> "123.59"
+        (IPv6: last hextet).
+      - *.trycloudflare.com: first 12 chars of the random subdomain,
+        e.g. age-unsigned-sail-tract -> "age-unsigned".
+      - any other domain: first label, e.g. dd.corg.cc.cd -> "dd",
+        cf.xreak.top -> "cf".
+    Returns (prefix, derived_from) where derived_from is one of
+    "prefix" / "name" / "url-ip" / "url-tunnel" / "url-host" / "fallback".
+    """
+    for key, kind in (("prefix", "prefix"), ("name", "name")):
+        p = sanitize_prefix(src.get(key) or "")
+        if p:
+            return p, kind
+    url = src.get("url") or ""
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        host = ""
+    if not host:
+        return "server-%d" % (index + 1), "fallback"
+    # IPv4 / IPv6 literal.
+    if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
+        parts = host.split(".")
+        return "%s.%s" % (parts[2], parts[3]), "url-ip"
+    if ":" in host:
+        return host.split(":")[-1][-12:] or ("server-%d" % (index + 1)), "url-ip"
+    if host.endswith(".trycloudflare.com"):
+        first = host.split(".")[0]
+        p = sanitize_prefix(first)
+        return (p or ("server-%d" % (index + 1))), "url-tunnel"
+    p = sanitize_prefix(host.split(".")[0])
+    if p:
+        return p, "url-host"
+    return "server-%d" % (index + 1), "fallback"
+
+
+def resolve_prefixes(sources):
+    """Resolve every source's prefix, de-colliding duplicates.
+
+    Two sources with the same prefix (e.g. two unnamed servers both
+    deriving "dd", or two IPs ending in the same octets) become
+    "dd", "dd-2", "dd-3" in config order. Returns a list of dicts
+    with the source, prefix and derived_from for /status.
+    """
+    used = {}
+    out = []
+    for i, src in enumerate(sources):
+        prefix, kind = derive_prefix(src, i)
+        base = prefix
+        n = 2
+        while prefix.lower() in used:
+            prefix = "%s-%d" % (base, n)
+            n += 1
+        used[prefix.lower()] = True
+        out.append({"src": src, "prefix": prefix, "derived_from": kind,
+                    "name": src.get("name") or prefix})
+    return out
 
 
 def b64_decode_loose(text):
@@ -55,7 +162,6 @@ def decode_sub_body(body):
     if not text:
         return []
     if "://" in text:
-        # Already plain text (one link per line).
         return [ln.strip() for ln in text.splitlines() if ln.strip()]
     try:
         raw = b64_decode_loose(text).decode("utf-8", "replace")
@@ -67,13 +173,13 @@ def decode_sub_body(body):
 
 
 def rename_link(link, prefix):
-    """Prefix a node name with [CC] / [DD] / [Oracle] etc.
+    """Prefix a node name with [CC] / [DD] / [123.59] etc.
 
-    All three servers use the same node name "<J>", so without renaming
-    the merged list would contain 3 identical "<J> VLESS-WS-TLS" entries
-    and the client cannot tell them apart (some clients also dedupe
-    by name). The fragment after '#' is renamed; for vmess:// the
-    "ps" field inside the base64 JSON is renamed instead.
+    All servers use the same node name "<J>", so without renaming
+    the merged list would contain identical "<J> VLESS-WS-TLS"
+    entries and the client cannot tell them apart (some clients also
+    dedupe by name). The fragment after '#' is renamed; for vmess://
+    the "ps" field inside the base64 JSON is renamed instead.
     """
     if link.startswith("vmess://"):
         rest = link[len("vmess://"):]
@@ -110,10 +216,11 @@ class Merger:
         self.timeout = int(config.get("timeout", 8))
         self.lock = threading.Lock()
         self.cached = None  # (fetched_at, merged_b64, merged_plain, stats)
+        self.resolved = resolve_prefixes(config.get("sources", []))
 
     def fetch_source(self, src):
         url = src["url"]
-        req = urllib.request.Request(url, headers={"User-Agent": "sub-merge/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "sub-merge/2.0"})
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             if resp.status != 200:
                 raise RuntimeError("HTTP %s" % resp.status)
@@ -136,11 +243,12 @@ class Merger:
             stats = []
             all_links = []
             seen = set()
-            for src in self.config.get("sources", []):
-                name = src.get("name", "?")
+            for entry in self.resolved:
+                src = entry["src"]
+                prefix = entry["prefix"]
+                name = entry["name"]
                 try:
                     links = self.fetch_source(src)
-                    prefix = src.get("prefix") or src.get("name", "?")
                     kept = 0
                     for ln in links:
                         if ln in seen:
@@ -148,12 +256,15 @@ class Merger:
                         seen.add(ln)
                         all_links.append(rename_link(ln, prefix))
                         kept += 1
-                    stats.append({"name": name, "ok": True,
-                                  "count": len(links), "kept": kept,
-                                  "error": ""})
+                    stats.append({"name": name, "prefix": prefix,
+                                  "derived_from": entry["derived_from"],
+                                  "ok": True, "count": len(links),
+                                  "kept": kept, "error": ""})
                 except Exception as e:  # one dead source must not kill the merge
-                    stats.append({"name": name, "ok": False,
-                                  "count": 0, "kept": 0, "error": str(e)[:200]})
+                    stats.append({"name": name, "prefix": prefix,
+                                  "derived_from": entry["derived_from"],
+                                  "ok": False, "count": 0, "kept": 0,
+                                  "error": str(e)[:200]})
             plain = "\n".join(all_links) + ("\n" if all_links else "")
             b64 = base64.b64encode(plain.encode("utf-8")).decode("ascii")
             result = (b64, plain, stats)
@@ -167,13 +278,92 @@ def load_config(path):
     if not cfg.get("token"):
         raise SystemExit("config %s: token is empty — set a random token" % path)
     if not cfg.get("sources"):
-        raise SystemExit("config %s: sources is empty — fill in the 3 sub URLs" % path)
-    for src in cfg["sources"]:
+        raise SystemExit("config %s: sources is empty — fill in the sub URLs" % path)
+    for i, src in enumerate(cfg["sources"]):
         if "CHANGE-ME" in src.get("url", "") or not src.get("url", "").strip():
             raise SystemExit(
-                "config %s: source %s still has a placeholder URL"
-                % (path, src.get("name", "?")))
+                "config %s: source #%d still has a placeholder URL"
+                % (path, i + 1))
     return cfg
+
+
+def parse_listen(cfg):
+    """Return ("unix", path) or ("tcp", host, port).
+
+    Config `listen`: "unix:/run/sub-merge/sub-merge.sock" (v2.0 default)
+    or "tcp:127.0.0.1:25900". Legacy host/port keys still work.
+    """
+    listen = (cfg.get("listen") or "").strip()
+    if listen.startswith("unix:"):
+        return ("unix", listen[len("unix:"):].strip() or DEFAULT_SOCKET)
+    if listen.startswith("tcp:"):
+        rest = listen[len("tcp:"):]
+        host, _, port = rest.rpartition(":")
+        return ("tcp", host or "127.0.0.1", int(port or 25900))
+    if cfg.get("socket"):
+        return ("unix", cfg["socket"])
+    if cfg.get("host") or cfg.get("port"):
+        return ("tcp", cfg.get("host", "127.0.0.1"),
+                int(cfg.get("port", 25900)))
+    return ("unix", DEFAULT_SOCKET)
+
+
+class ThreadingUnixServer(socketserver.ThreadingMixIn,
+                         socketserver.UnixStreamServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_server(cfg, handler):
+    """Bind the merger, auto-picking a free port on TCP conflict.
+
+    Unix socket: stale socket file is removed first; the socket is
+    chmod 0666 so nginx (www-data) can proxy to it. No TCP port is
+    used at all, so sing-box / s-ui nodes can never collide with it.
+    TCP: try the configured port, then +1..+10, then 49152..49251
+    (dynamic range — nodes never live there, and the reserved
+    s-ui range 20390-29023 is skipped outright). Returns
+    (server, listen_description).
+    """
+    kind = parse_listen(cfg)
+    if kind[0] == "unix":
+        path = kind[1]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        server = ThreadingUnixServer(path, handler)
+        try:
+            os.chmod(path, 0o666)
+        except OSError:
+            pass
+        return server, "unix:%s" % path
+    _, host, preferred = kind
+    candidates = [preferred]
+    candidates += [preferred + i for i in range(1, 11)]
+    candidates += list(range(49152, 49252))
+    last_err = None
+    for port in candidates:
+        if port != preferred and is_reserved_port(port):
+            continue
+        if port != preferred and port < 49152 and is_reserved_port(port):
+            continue
+        try:
+            server = ThreadingHTTPServer((host, port), handler)
+            if port != preferred:
+                print("WARNING: TCP port %d busy or reserved, using %d "
+                      "instead (update the nginx proxy if you use one)"
+                      % (preferred, port), flush=True)
+            if is_reserved_port(port):
+                print("WARNING: TCP port %d is inside a node-port range "
+                      "(s-ui xray uses 20390-29023) — prefer the Unix "
+                      "socket listen mode" % port, flush=True)
+            return server, "tcp:%s:%d" % (host, port)
+        except OSError as e:
+            last_err = e
+            continue
+    raise SystemExit("could not bind any TCP port (last error: %s)" % last_err)
 
 
 def make_handler(merger, token):
@@ -206,8 +396,8 @@ def make_handler(merger, token):
                 b64, plain, stats = merger.merged()
                 total = len([ln for ln in plain.splitlines() if ln.strip()])
                 rows = "".join(
-                    "<li>%s: %s</li>" % (
-                        s["name"],
+                    "<li>[%s] %s: %s</li>" % (
+                        s["prefix"], s["name"],
                         ("%d nodes" % s["count"]) if s["ok"]
                         else ("FAILED: %s" % (s["error"] or "?")))
                     for s in stats)
@@ -245,19 +435,20 @@ def main():
     import argparse
     ap = argparse.ArgumentParser(description="sub-merge %s" % VERSION)
     ap.add_argument("--config", default=DEFAULT_CONFIG)
-    ap.add_argument("--host", default=None)
-    ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--listen", default=None,
+                    help="override config listen, e.g. unix:/tmp/sub-merge.sock or tcp:127.0.0.1:25900")
     args = ap.parse_args()
     cfg = load_config(args.config)
+    if args.listen:
+        cfg["listen"] = args.listen
     merger = Merger(cfg)
-    host = args.host or cfg.get("host", "127.0.0.1")
-    port = args.port or int(cfg.get("port", 25900))
     token = cfg["token"]
-    server = ThreadingHTTPServer((host, port), make_handler(merger, token))
-    print("sub-merge %s listening on %s:%d" % (VERSION, host, port), flush=True)
-    print("merged subscription: http://%s:%d/%s/sub" % (host, port, token), flush=True)
+    server, listen_desc = make_server(cfg, make_handler(merger, token))
+    print("sub-merge %s listening on %s" % (VERSION, listen_desc), flush=True)
+    print("merged subscription: %s/%s/sub" % (listen_desc, token), flush=True)
     print("sources: %s" % ", ".join(
-        s.get("name", "?") for s in cfg.get("sources", [])), flush=True)
+        "[%s] %s (%s)" % (e["prefix"], e["name"], e["derived_from"])
+        for e in merger.resolved), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

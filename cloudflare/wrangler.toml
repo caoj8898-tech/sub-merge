@@ -1,0 +1,9 @@
+name = "sub-merge"
+main = "worker.js"
+compatibility_date = "2026-12-05"
+
+# Variables are set in the dashboard (Settings -> Variables), not here:
+#   TOKEN   - long random string, the merged link's password
+#   SOURCES - JSON array of {"name": "...", "url": "https://.../<UUID>/sub"}
+#             name is optional; without it the prefix is auto-derived
+#             from the subscription URL (see worker.js derivePrefix).
