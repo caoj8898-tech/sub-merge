@@ -75,7 +75,26 @@ refresh_singbox_sub() {
   bash -c 'source "$1"; set +e; load_install_env || exit 1; export_list >/dev/null 2>&1; write_nginx_conf || exit 1; start_nginx_safe || exit 1' _ "$copy"
   local rc=$?
   rm -f "$copy"
-  return $rc
+  if [ $rc -ne 0 ]; then return $rc; fi
+  # CRITICAL: write_nginx_conf just rewrote the whole sing-box nginx
+  # config, which silently wipes the merger's locations out of it
+  # (they live inside that same server block). If this host IS the
+  # merger, put them straight back with the shared helper, or
+  # /<TOKEN>/sub, /status, /qr and /<REGISTER_TOKEN>/register all
+  # fall through to sing-box's `location /` and answer
+  # "sing-box subscription server" (HTTP 200!) instead of the merger.
+  # On a non-merger host there is no /etc/sub-merge/config.json and
+  # nothing to restore.
+  if [ -f /etc/sub-merge/config.json ] && [ -x /opt/sub-merge/nginx-apply.sh ]; then
+    _tok="$(python3 -c 'import json; print(json.load(open("/etc/sub-merge/config.json")).get("token",""))' 2>/dev/null)"
+    _reg="$(python3 -c 'import json; print(json.load(open("/etc/sub-merge/config.json")).get("register_token",""))' 2>/dev/null)"
+    if [ -n "$_tok" ] && [ -n "$_reg" ] && [ "$_tok" != "CHANGE-ME" ]; then
+      echo "本机也是合并服务，正在恢复合并服务的 nginx 转发…"
+      bash /opt/sub-merge/nginx-apply.sh "$_tok" "$_reg" || \
+        echo "WARNING: 恢复合并服务 nginx 转发失败，/status 可能打不开。"
+    fi
+  fi
+  return 0
 }
 
 # Auto-enable this server's subscription (v3.0, 2026-12-05): the agent

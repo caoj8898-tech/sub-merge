@@ -93,12 +93,20 @@ main() {
     -H 'Content-Type: application/json' \
     -d "$payload" \
     "${MERGER_URL%/}/${REGISTER_TOKEN}/register" 2>/dev/null || echo 000)"
-  if [ "$code" = "200" ]; then
+  if [ "$code" = "200" ] && grep -q '"ok": *true' /tmp/sub-merge-register.out 2>/dev/null; then
     echo "sub-merge-agent: registered $url"
     rm -f /tmp/sub-merge-register.out
     return 0
   fi
+  # HTTP 200 alone is NOT success: when the merger's nginx locations
+  # are missing, the request falls through to sing-box's `location /`,
+  # which answers "sing-box subscription server" with HTTP 200 — the
+  # old code called that "registered" and the server silently never
+  # appeared in the merge. The merger always answers {"ok": true, ...}.
   echo "sub-merge-agent: register failed (HTTP $code): $(cat /tmp/sub-merge-register.out 2>/dev/null)" >&2
+  if grep -q "sing-box subscription server" /tmp/sub-merge-register.out 2>/dev/null; then
+    echo "sub-merge-agent: the merger's nginx locations are missing on the merger host — re-run the merger install there (bash install.sh --nginx)." >&2
+  fi
   return 1
 }
 

@@ -223,6 +223,48 @@ def main():
         check("agent build-url direct IPv6 brackets",
               out.stdout.strip() == "http://[2001:db8::1]:8080/bbbbbbbb-1111-2222-3333-444444444444/sub/v2rayn",
               out.stdout)
+
+        # 11. Agent register must NOT trust HTTP 200 alone: when the
+        # merger's nginx locations are missing, the POST falls through
+        # to sing-box's `location /`, which answers "sing-box
+        # subscription server" with HTTP 200 — the old code called
+        # that "registered" and the server silently never appeared.
+        # A mock merger returning that body must fail; one returning
+        # {"ok": true} must succeed.
+        class RegH(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                ln = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(ln)
+                if self.path.startswith("/good/"):
+                    body = b'{"ok": true, "server_id": "uuid:x", "url": "u", "last_count": 3}'
+                else:
+                    body = b"sing-box subscription server\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        reg_srv = ThreadingHTTPServer(("127.0.0.1", 26306), RegH)
+        threading.Thread(target=reg_srv.serve_forever, daemon=True).start()
+        with open(env_path, "w") as f:
+            f.write('WIZ_UUID=aaaaaaaa-1111-2222-3333-444444444444\n'
+                    'WIZ_SUBSCRIBE=yes\nWIZ_ARGO=token\n'
+                    'WIZ_ARGO_DOMAIN=dd.corg.cc.cd\n')
+        for label, merger_url, want_ok in (
+                ("bad", "http://127.0.0.1:26306/bad", False),
+                ("good", "http://127.0.0.1:26306/good", True)):
+            conf_path = os.path.join(tmp, "agent-%s.conf" % label)
+            with open(conf_path, "w") as f:
+                f.write('MERGER_URL="%s"\nREGISTER_TOKEN="tok"\nNAME="CC"\nPREFIX=""\n' % merger_url)
+            out = subprocess.run(["bash", os.path.join(ROOT, "agent/register.sh")],
+                                 capture_output=True, text=True,
+                                 env={**os.environ, "SB_INSTALL_ENV": env_path,
+                                      "AGENT_CONF": conf_path})
+            check("agent register %s merger -> %s" % (
+                      label, "ok" if want_ok else "fails"),
+                  (out.returncode == 0) == want_ok, out.stdout + out.stderr)
+        reg_srv.shutdown()
     finally:
         proc.terminate()
         try:

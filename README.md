@@ -162,6 +162,20 @@ nginx 的任何端口都碰不到它，节点不可能因此不通。
 `/<REGISTER_TOKEN>/register|unregister`，重装时会先删掉旧的
 location 再重插，不会重复。
 
+第二个坑（同日 11:22 实测）：合并服务的 location 是插在
+sing-box 的 nginx 配置 `/etc/nginx/conf.d/sing-box-sub.conf` 里的，
+而 sing-box 每次改配置都会把这个文件**整个重写**（write_nginx_conf），
+把合并服务的 location 悄悄删掉。结果就是 `/<TOKEN>/sub`、`/status`、
+`/qr`、`/<REGISTER_TOKEN>/register` 全部落回 sing-box 的
+`location /`，浏览器只看到一行 `sing-box subscription server`，
+客户端拉不到订阅，agent 上报还会被这行 200 文本骗成“已注册”。
+修复：location 的插入抽成共用的 `nginx-apply.sh`（装到
+`/opt/sub-merge/`），`install.sh` 和 agent 的订阅同步（每次都会调
+write_nginx_conf）都调它——只要本机同时是合并服务，就在重写后
+立刻把 location 补回来；`register.sh` 也不再只看 HTTP 200，必须
+收到 `{"ok": true}` 才算注册成功，否则直接报错并提示重装合并服务。
+`install.sh` 装完还会走一遍公网 `/status` 验证，立刻发现路由丢了。
+
 ## 总链接长什么样
 
 - VPS 版（DD + 固定隧道）：`https://dd.corg.cc.cd/<TOKEN>/sub`
@@ -220,6 +234,7 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `sub_merge.py` — VPS 版合并服务（v3.0 注册制）
 - `config.example.json` — 配置模板（`sources` 平时是空数组，手动源才填）
 - `install.sh` — 合并服务安装（自动生成两个密码，可选 nginx + 本机自注册）
+- `nginx-apply.sh` — 把合并服务的 nginx location 插进 sing-box 配置（`install.sh` 和 agent 同步后都会调它，防止 sing-box 重写配置时删掉）
 - `agent/register.sh` — agent 上报脚本（读本机 install.env 自动拼订阅链接）
 - `agent/install-agent.sh` — agent 安装（写配置 + 装 systemd timer，每 5 分钟上报）
 - `agent/sub-merge-agent.service` / `agent/sub-merge-agent.timer` — agent 的 systemd 文件
@@ -233,21 +248,25 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 
 ## 测试结果（本地模拟，2026-12-05）
 
-- `python3 tests/test_merge.py`：**17/17 通过**（含 Profile-Title 头、
-  `#profile-title` 行、`/qr`、状态页二维码）。
-- `python3 tests/test_qr.py`：**14/14 通过**（zbar 真扫解码，合并链接
-  58 字符、100 字符、临时隧道长域名都通过）。
+- `python3 tests/test_merge.py`：**20/20 通过**（含 Profile-Title 头、
+  `#profile-title` 行、`/qr`、状态页二维码、URL `#` 备注名）。
+- `python3 tests/test_qr.py`：**16/16 通过**（zbar 真扫解码，合并链接
+  58 字符、100 字符、临时隧道长域名、带 `#合并订阅` 的 95 字符链接都通过）。
 - `python3 tests/test_v2.py`：**22/22 通过**。
-- `python3 tests/test_v3.py`：**20/20 通过**。
+- `python3 tests/test_v3.py`：**22/22 通过**。
   注册有效源、错上报密码 403、坏链接 400、空订阅拒绝、同一 UUID
   换域名原地更新不重复、未命名源自动得 `[0.1]` 前缀、注销、15 分钟
   没上报自动掉线但状态页可见、agent 从假 install.env 拼出隧道域名
-  链接和 IPv6 直连链接。
+  链接和 IPv6 直连链接、agent 上报时 sing-box 文本冒充 200 必须失败、
+  真合并服务返回 `{"ok": true}` 才算注册成功。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
-- **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，`/status` 中文
-  页面能打开，但 `total: 0`——就是上面说的 nginx 通用正则劫持了 DD
-  自己的 `/<UUID>/sub`，DD 注册不上。修好后（精确路径 + agent 改
-  `/sub/v2rayn`）需要**在 DD 上重跑一遍一键安装**，再在 CC、Oracle
-  上装 agent，然后看 `/status`：先到 19，再到 57（3 台 × 19 个协议，
-  装满的话），每台各挑一个节点测通，CC 换一次临时隧道域名看 5 分钟
+- **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，但 11:22
+  实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回
+  `sing-box subscription server`——DD 上跑 agent 同步时 sing-box
+  重写了 nginx 配置，把合并服务的 location 删掉了。修好后（共用
+  `nginx-apply.sh`，同步后自动补回 + 上报必须收到 `{"ok": true}`）
+  需要**在 DD 上重跑一遍一键安装**，再在 CC、Oracle
+  上装 agent，然后看 `/status`：先到 3（DD 的 3 个节点），再加 CC
+  和 Oracle 各自的节点数（每台实际拉到的节点数，以各台 `/sub/v2rayn`
+  为准），每台各挑一个节点测通，CC 换一次临时隧道域名看 5 分钟
   内是不是自动更新了。
