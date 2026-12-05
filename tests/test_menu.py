@@ -110,7 +110,7 @@ write_inbound() { echo "$1 $2 $3 $4" >> "$TMP/write-inbound.log"; }
 write_nginx_conf() { echo "write_nginx_conf" >> "$TMP/nginx-conf.log"; return 0; }
 start_nginx_safe() { echo "start_nginx_safe" >> "$TMP/nginx-conf.log"; return 0; }
 check_config() { if [ -f "$TMP/check-fail" ]; then return 1; fi; return 0; }
-svc() { echo "svc $@" >> "$TMP/svc.log"; return 0; }
+svc() { echo "svc $@" >> "$TMP/svc.log"; if [ "$1" = "restart" ] && [ -f "$TMP/svc-fail" ]; then return 1; fi; return 0; }
 sync_firewall() { echo "sync_firewall" >> "$TMP/svc.log"; return 0; }
 export_list() { touch "$TMP/export-list.ran"; echo "export_list" >> "$TMP/export.log"; return 0; }
 main() { echo "MAIN RAN" >> "$TMP/main.log"; }
@@ -196,8 +196,10 @@ main "$@"
         check("write_inbound called once per installed protocol, with the new UUID",
               sorted(ln[0] for ln in wi_lines) == ["0", "7", "8"]
               and all(ln[2] == new_uuid for ln in wi_lines), wi)
-        check("sing-box was reloaded after a config check",
-              "svc reload sing-box" in read_log("svc.log"), read_log("svc.log"))
+        check("sing-box was restarted (not reloaded) after a config check",
+              "svc restart sing-box" in read_log("svc.log")
+              and "svc reload sing-box" not in read_log("svc.log"),
+              read_log("svc.log"))
         check("subscription regenerated (export_list ran)",
               os.path.exists(os.path.join(tmp, "export-list.ran")),
               read_log("export.log"))
@@ -212,7 +214,7 @@ main "$@"
               and ("新 UUID: %s" % new_uuid) in text, text[-2000:])
         check("rotation steps reported ok",
               "正在重写节点配置... ok" in text
-              and "正在重载 sing-box... ok" in text
+              and "正在重启 sing-box... ok" in text
               and "正在重新刷 nginx 转发... ok" in text
               and "正在重新上报... ok" in text, text[-2000:])
         check("unchanged merged link printed (same token)",
@@ -262,6 +264,33 @@ main "$@"
               len(read_log("nginx.log")) > len(before_ngx)
               and OLD_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
         os.unlink(os.path.join(tmp, "check-fail"))
+
+        # --- 4b. rotate with a failing restart: the rotation aborts
+        # before the subscription is regenerated or re-registered,
+        # but the merger nginx locations are still restored. This is
+        # the 2026-12-05 DD bug: a SIGHUP reload silently left the
+        # old UUID running, so a restart is required and its exit
+        # code must be checked.
+        seed_env()
+        seed_config()
+        for name in ("export-list.ran",):
+            p = os.path.join(tmp, name)
+            if os.path.exists(p):
+                os.unlink(p)
+        before_reg = read_log("register.log")
+        before_ngx = read_log("nginx.log")
+        open(os.path.join(tmp, "svc-fail"), "w").close()
+        out = run_menu("1\n0\n")
+        text = out.stdout + out.stderr
+        check("failing restart aborts before regenerating or re-registering",
+              "重启失败" in text
+              and not os.path.exists(os.path.join(tmp, "export-list.ran"))
+              and read_log("register.log") == before_reg,
+              text[-2000:])
+        check("merger nginx restored even on restart failure",
+              len(read_log("nginx.log")) > len(before_ngx)
+              and OLD_TOKEN in read_log("nginx.log"), read_log("nginx.log"))
+        os.unlink(os.path.join(tmp, "svc-fail"))
 
         # --- 5. status, then exit: Chinese like the web page, not JSON
         seed_config()

@@ -9,7 +9,7 @@
 # mockup confirmed, QR kept):
 #   1. 换UUID — rotates THIS host's sing-box node credential UUID
 #      (WIZ_UUID in /etc/sing-box/install.env) using the installer's
-#      own functions: rewrite all inbounds, reload sing-box,
+#      own functions: rewrite all inbounds, restart sing-box,
 #      regenerate the subscription + nginx, re-apply the merger's
 #      nginx locations (write_nginx_conf wipes them), re-register
 #      the agent. The merged link does NOT change (TOKEN untouched);
@@ -93,10 +93,15 @@ rotate_uuid() {
   # Same post-change path a port change takes (change_start_port +
   # apply_ports_post), with UUID-appropriate labels: rewrite every
   # installed protocol's inbound with the new UUID, validate the
-  # config BEFORE reloading sing-box, then regenerate the
+  # config BEFORE restarting sing-box, then regenerate the
   # subscription. Customers (customers.env) are preserved by
   # write_inbound; only the admin UUID changes.
-  if ! bash -c 'source "$1"; set +e; load_install_env || exit 1; OLD_UUID="$WIZ_UUID"; echo "旧 UUID: $OLD_UUID"; WIZ_UUID="$(make_uuid)"; echo "新 UUID: $WIZ_UUID"; save_install_env; printf "正在重写节点配置... "; for i in "${SELECTED_IDX[@]}"; do write_inbound "$i" "${PORT_FOR[$i]}" "$WIZ_UUID" "$WIZ_NODE_NAME" || exit 1; done; save_install_env; echo "ok"; write_nginx_conf 2>/dev/null || true; if [ "${WIZ_SUBSCRIBE:-no}" != "no" ]; then start_nginx_safe 2>/dev/null || true; fi; if check_config; then printf "正在重载 sing-box... "; svc reload sing-box; sync_firewall; echo "ok"; else echo "配置检查失败，UUID 已写入但服务没重载。"; exit 1; fi; export_list >/dev/null 2>&1 || exit 1' _ "$copy"; then
+  # BUGFIX (2026-12-05): a SIGHUP reload does NOT apply the new
+  # inbound UUID — the running server keeps the old one (old nodes
+  # keep working, new nodes time out). A full restart is required,
+  # and its exit code is checked: if the restart fails the rotation
+  # aborts before the subscription is regenerated.
+  if ! bash -c 'source "$1"; set +e; load_install_env || exit 1; OLD_UUID="$WIZ_UUID"; echo "旧 UUID: $OLD_UUID"; WIZ_UUID="$(make_uuid)"; echo "新 UUID: $WIZ_UUID"; save_install_env; printf "正在重写节点配置... "; for i in "${SELECTED_IDX[@]}"; do write_inbound "$i" "${PORT_FOR[$i]}" "$WIZ_UUID" "$WIZ_NODE_NAME" || exit 1; done; save_install_env; echo "ok"; write_nginx_conf 2>/dev/null || true; if [ "${WIZ_SUBSCRIBE:-no}" != "no" ]; then start_nginx_safe 2>/dev/null || true; fi; if check_config; then printf "正在重启 sing-box... "; if svc restart sing-box; then sync_firewall; echo "ok"; else echo "重启失败，sing-box 可能已停，手动检查：systemctl status sing-box"; exit 1; fi; else echo "配置检查失败，UUID 已写入但服务没重启。"; exit 1; fi; export_list >/dev/null 2>&1 || exit 1' _ "$copy"; then
     rm -f "$copy"
     echo "UUID 轮换失败，订阅没变。"
     restore_merger_nginx
