@@ -71,6 +71,14 @@ agent 会立刻上报一次，之后每 5 分钟自动上报一次
 （`sub-merge-agent.timer`）。装完去看
 `https://<隧道域名>/<TOKEN>/status`，每台都 OK、节点数对了就行。
 
+**不用先在 `cj` 里开订阅。** 这台服务器的订阅如果是关着的
+（`WIZ_SUBSCRIBE=no`，比如 CC），agent 安装时会自动帮你开：
+把 `install.env` 里的 `WIZ_SUBSCRIBE` 改成 `yes`，再用本机
+sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
+`start_nginx_safe` 重新生成订阅文件和 nginx 配置、启动 nginx，
+然后才上报。以前那版会直接报错让你先去 `cj` 菜单 6 里开订阅，
+现在一条命令就够了；自动开启失败时才会提示你手动去开。
+
 ### 3. 以后加服务器 / 换服务器
 
 - **加一台**：在新服务器上跑一遍第 2 步，就进来了，不用动合并服务。

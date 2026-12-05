@@ -57,13 +57,46 @@ cp "$DIR/sub-merge-agent.service" /etc/systemd/system/sub-merge-agent.service
 cp "$DIR/sub-merge-agent.timer" /etc/systemd/system/sub-merge-agent.timer
 systemctl daemon-reload
 systemctl enable --now sub-merge-agent.timer
+# Auto-enable this server's subscription (v3.0, 2026-12-05): the agent
+# cannot report a subscription that does not exist, and making the user
+# go into `cj` menu 6 first is an extra step they should not need.
+# The installed sing-box script already knows how to do this
+# (menu 6 开启订阅 = WIZ_SUBSCRIBE=yes + export_list + write_nginx_conf
+# + start_nginx_safe), so reuse ITS functions instead of reimplementing
+# them: copy the installed installer, strip its final `main "$@"` line
+# (sourcing it whole would open the interactive menu), source the copy
+# and call the same three functions. Returns 0 when the subscription
+# URL is being served afterwards (checked by build-url).
+enable_subscription() {
+  local installer="/etc/sing-box/installer.sh" copy="/tmp/sub-merge-sb-copy.sh"
+  [ -f "$installer" ] || {
+    echo "ERROR: 找不到 sing-box 安装脚本 $installer，无法自动开启订阅。"; return 1; }
+  if grep -q '^WIZ_SUBSCRIBE=' /etc/sing-box/install.env 2>/dev/null; then
+    sed -i -E "s/^WIZ_SUBSCRIBE=.*/WIZ_SUBSCRIBE='yes'/" /etc/sing-box/install.env
+  else
+    printf "WIZ_SUBSCRIBE='yes'\n" >> /etc/sing-box/install.env
+  fi
+  grep -q "^WIZ_SUBSCRIBE='yes'" /etc/sing-box/install.env || {
+    echo "ERROR: 写 /etc/sing-box/install.env 失败。"; return 1; }
+  cp "$installer" "$copy" || { echo "ERROR: 复制安装脚本失败。"; return 1; }
+  sed -i '/^main "\$@"$/d' "$copy"
+  bash -c 'source "$1"; set +e; load_install_env || exit 1; export_list >/dev/null 2>&1; write_nginx_conf || exit 1; start_nginx_safe || exit 1' _ "$copy"
+  local rc=$?
+  rm -f "$copy"
+  return $rc
+}
+
 echo ""
 echo "Local subscription URL this server will report:"
-if _sub="$(grep -E '^WIZ_SUBSCRIBE=' /etc/sing-box/install.env 2>/dev/null | tail -n 1 | cut -d= -f2-)"; _sub="${_sub%\"}"; _sub="${_sub#\"}"; _sub="${_sub%\'}"; _sub="${_sub#\'}"; [ "$_sub" = "no" ]; then
-  echo "ERROR: this server's subscription is OFF (WIZ_SUBSCRIBE=no) — there is nothing to merge."
-  echo "Fix on this server first: run 'cj', menu 6 修改配置, choose 开启订阅,"
-  echo "then run this agent install again."
-  exit 1
+_sub="$(grep -E '^WIZ_SUBSCRIBE=' /etc/sing-box/install.env 2>/dev/null | tail -n 1 | cut -d= -f2-)"; _sub="${_sub%\"}"; _sub="${_sub#\"}"; _sub="${_sub%\'}"; _sub="${_sub#\'}"
+if [ "$_sub" = "no" ]; then
+  echo "这台服务器的订阅是关着的（WIZ_SUBSCRIBE=no），正在自动开启…"
+  if ! enable_subscription; then
+    echo "自动开启订阅失败。手动开一次再重装 agent：在这台服务器上运行 'cj'，"
+    echo "菜单 6 修改配置，选 开启订阅，然后重新跑这条 agent 安装命令。"
+    exit 1
+  fi
+  echo "订阅已开启，继续安装 agent…"
 fi
 SB_INSTALL_ENV=/etc/sing-box/install.env bash /opt/sub-merge-agent/register.sh build-url
 echo ""
