@@ -70,7 +70,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.2 (2026.12.05)"
+VERSION = "v3.3 (2026.12.05)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
 # #profile-title show this as the subscription name when adding it.
@@ -1085,36 +1085,29 @@ def make_handler(merger, token, register_token):
                                      PROFILE_TITLE_FRAG)
 
         def _install_commands_html(self):
-            """Install commands shown on the homepage / status page.
+            """Merger install command shown on the homepage / status page.
 
-            Both are complete one-liners, ready to paste into a
-            terminal — no token or URL left to fill in by hand
-            (pasting a placeholder literally was a real user error:
-            the agent install was once run with the words
-            "换成第1步的REGISTER_TOKEN" still in the command).
-            The merger command has no secret in it. The agent command
-            carries this merger's register token; it is shown on pages
-            that already require knowing the tunnel domain (homepage)
-            or the merged-link TOKEN (status page).
+            A complete one-liner, ready to paste into a terminal — no
+            token or URL left to fill in by hand (pasting a placeholder
+            literally was a real user error). Only the MERGER command
+            is shown here: the agent command carries the register
+            token, and the user decided (2026-12-05) it must NOT be
+            on the web page — the token stays in the install output
+            only (README has the agent command with a placeholder).
             """
-            base = self._merger_base_url()
-            dl = ("rm -rf /tmp/sub-merge-main && curl -fsSL "
-                  "https://github.com/caoj8898-tech/sub-merge/archive/"
-                  "refs/heads/main.tar.gz | tar xz -C /tmp && "
-                  "cd /tmp/sub-merge-main && ")
-            merger_cmd = dl + "bash install.sh --nginx --register-self"
-            agent_cmd = (dl + "bash agent/install-agent.sh --merger-url %s "
-                         "--register-token %s" % (base, register_token))
+            merger_cmd = ("rm -rf /tmp/sub-merge-main && curl -fsSL "
+                          "https://github.com/caoj8898-tech/sub-merge/archive/"
+                          "refs/heads/main.tar.gz | tar xz -C /tmp && "
+                          "cd /tmp/sub-merge-main && "
+                          "bash install.sh --nginx --register-self")
             return (
                 "<h2>安装命令</h2>"
                 "<p>在这台服务器上安装合并器（已装过再跑一遍就是升级）：</p>"
                 "<pre>%s</pre>"
-                "<p>在其他 sing-box 服务器上安装 agent（把本机订阅报进合并）：</p>"
-                "<pre>%s</pre>"
-                "<p>服务器名字不用改命令：在末尾加 <code>--name CC</code> 就指定名字，"
-                "不加就按域名/IP 自动取名。agent 装完会问选哪些节点进合并，"
-                "直接回车就是全部节点；装完 5 分钟内出现在上面列表里。</p>"
-                % (html.escape(merger_cmd), html.escape(agent_cmd)))
+                "<p>在其他服务器上装 agent 的命令在 README 里（要填上报密码，"
+                "不在网页上贴）。服务器名字不用改命令：在末尾加 "
+                "<code>--name CC</code> 就指定名字，不加就按域名/IP 自动取名。</p>"
+                % html.escape(merger_cmd))
 
         def do_GET(self):
             self._handle()
