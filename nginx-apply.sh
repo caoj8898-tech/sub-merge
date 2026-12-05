@@ -26,7 +26,7 @@ TOKEN="${1:-}"
 REGISTER_TOKEN="${2:-}"
 [ -n "$TOKEN" ] && [ -n "$REGISTER_TOKEN" ] || {
   echo "usage: $0 <TOKEN> <REGISTER_TOKEN>"; exit 1; }
-NGX_CONF="/etc/nginx/conf.d/sing-box-sub.conf"
+NGX_CONF="${NGX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
 if [ ! -f "$NGX_CONF" ]; then
   echo "WARNING: $NGX_CONF not found — skipping nginx proxy."
   echo "The merger still runs on its Unix socket; add the location below"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v3.5 tests: agent/rotate.sh + register.sh's rotate trigger.
+"""v3.6 tests: agent/rotate.sh + register.sh's rotate trigger.
 
 rotate.sh mirrors menu.sh rotate_all Phase A: new WIZ_UUID via
 make_uuid + new TROJAN_PASSWORD via make_password 18, rewrite every

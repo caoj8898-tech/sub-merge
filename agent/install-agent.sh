@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge agent installer v3.5 — run ON each sing-box server that should
+# sub-merge agent installer v3.6 — run ON each sing-box server that should
 # appear in the merged subscription (including the merger host itself).
 # After this, the server reports its own subscription URL to the merger
 # every 5 minutes; tunnel-domain / UUID changes need no manual edit.
@@ -52,7 +52,7 @@ fi
 [ -n "$MERGER_URL" ] && [ -n "$REGISTER_TOKEN" ] || { echo "merger URL and register token are both required"; exit 1; }
 MERGER_URL="${MERGER_URL%/}"
 
-echo "== sub-merge agent v3.5 install =="
+echo "== sub-merge agent v3.6 install =="
 [ -f /etc/sing-box/install.env ] || { echo "ERROR: no sing-box install found (/etc/sing-box/install.env) — this agent only runs on a sing-box server."; exit 1; }
 mkdir -p /opt/sub-merge-agent
 cp "$DIR/register.sh" /opt/sub-merge-agent/register.sh

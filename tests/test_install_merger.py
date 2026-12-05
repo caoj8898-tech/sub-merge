@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of install.sh's printed agent one-liner (v3.5).
+"""End-to-end test of install.sh's printed agent one-liner (v3.6).
 
 The merger install must print the agent install as a COMPLETE
 one-liner — download + merger URL + register token already filled
@@ -71,10 +71,32 @@ def main():
         os.makedirs(fakebin)
         with open(os.path.join(fakebin, "systemctl"), "w") as f:
             f.write("#!/bin/bash\necho \"systemctl $@\" >> %s/systemctl.log\n"
-                    "exit 0\n" % tmp)
+                    "# Simulate sub_merge.py generating real tokens on first\n"
+                    "# start (load_config): on \"restart sub-merge.service\",\n"
+                    "# replace any CHANGE-ME token/register_token in\n"
+                    "# /etc/sub-merge/config.json with fixed generated\n"
+                    "# values (deterministic for tests).\n"
+                    "if [ \"$1\" = \"restart\" ] && [ \"$2\" = \"sub-merge.service\" ]; then\n"
+                    "  python3 %s/gen-tokens.py\n"
+                    "fi\n"
+                    "exit 0\n" % (tmp, tmp))
+        with open(os.path.join(tmp, "gen-tokens.py"), "w") as f:
+            f.write("import json\n"
+                    "p = '/etc/sub-merge/config.json'\n"
+                    "try:\n"
+                    "    c = json.load(open(p))\n"
+                    "except Exception:\n"
+                    "    raise SystemExit(0)\n"
+                    "changed = False\n"
+                    "if not c.get('token') or 'CHANGE-ME' in str(c.get('token')):\n"
+                    "    c['token'] = 'gen-token-11111111'; changed = True\n"
+                    "if not c.get('register_token') or 'CHANGE-ME' in str(c.get('register_token')):\n"
+                    "    c['register_token'] = 'gen-reg-22222222'; changed = True\n"
+                    "if changed:\n"
+                    "    json.dump(c, open(p, 'w'), indent=2)\n")
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\n"
-                    "echo '{\"version\":\"v3.5 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "echo '{\"version\":\"v3.6 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
                     "exit 0\n")
         # Fake ss, mode-controlled by tmp/ss-mode: "nginx" reports
         # nginx listening on 8080 (nginx usable); "other" reports
@@ -127,7 +149,8 @@ def main():
         def run_install(extra_env=None):
             e = dict(os.environ, PATH=fakebin + ":" + os.environ["PATH"],
                      INSTALL_ENV=install_env,
-                     INSTALL_NGINX_CONF=nginx_conf)
+                     INSTALL_NGINX_CONF=nginx_conf,
+                     NGX_CONF=nginx_conf)
             if extra_env:
                 e.update(extra_env)
             return subprocess.run(["bash", "install.sh"], cwd=ROOT,
@@ -268,6 +291,55 @@ def main():
               and "--merger-url http://203.0.113.59:8080" in text,
               text[-2000:])
 
+        # --- fresh install (v3.6): no config at all -> install.sh
+        # copies the example (CHANGE-ME placeholders) and the merger
+        # generates the real tokens on first start. install.sh must
+        # print / use the REAL tokens, not the placeholders it read
+        # before the restart (v3.5 bug: printed CHANGE-ME, applied
+        # nginx locations for the wrong tokens, self-register 403,
+        # total stayed 0).
+        try:
+            os.unlink("/etc/sub-merge/config.json")
+        except FileNotFoundError:
+            pass
+        try:
+            os.unlink(dir_config)
+        except FileNotFoundError:
+            pass
+        set_ss("nginx")
+        out = subprocess.run(["bash", "install.sh", "--nginx"], cwd=ROOT,
+                             capture_output=True, text=True,
+                             env=dict(os.environ,
+                                      PATH=fakebin + ":" + os.environ["PATH"],
+                                      INSTALL_ENV=install_env,
+                                      INSTALL_NGINX_CONF=nginx_conf,
+                                      NGX_CONF=nginx_conf),
+                             timeout=60)
+        text = out.stdout + out.stderr
+        check("fresh install exits 0", out.returncode == 0, text[-2000:])
+        check("fresh install: no CHANGE-ME survives in the output",
+              "CHANGE-ME" not in text, text[-2000:])
+        check("fresh install: printed link/status/agent line carry the generated tokens",
+              "--register-token gen-reg-22222222 --name CC" in text
+              and "合并订阅链接： http://203.0.113.59:8080/gen-token-11111111/sub" in text
+              and "查看订阅状态： http://203.0.113.59:8080/gen-token-11111111/status" in text
+              and "注册密钥（仅供服务器注册用，不要放进客户端）： gen-reg-22222222" in text,
+              text[-2000:])
+        cfg = read_config()
+        check("fresh install: config now holds the generated tokens",
+              cfg.get("token") == "gen-token-11111111"
+              and cfg.get("register_token") == "gen-reg-22222222",
+              str(cfg))
+        with open(nginx_conf) as f:
+            ngx = f.read()
+        check("fresh install: nginx locations use the generated tokens",
+              "gen-token-11111111" in ngx
+              and "gen-reg-22222222" in ngx
+              and "CHANGE-ME" not in ngx,
+              ngx[-2000:])
+        # Restore the pre-seeded config for the uninstall test below.
+        reset_config()
+
         # --- install.sh --uninstall (v3.4): non-interactive, removes
         # the merger; the agent is not installed here, so the check
         # is the merger files are gone.
@@ -276,7 +348,9 @@ def main():
                              env=dict(os.environ,
                                       PATH=fakebin + ":" + os.environ["PATH"],
                                       INSTALL_ENV=install_env,
-                                      INSTALL_NGINX_CONF=nginx_conf),
+                                      INSTALL_NGINX_CONF=nginx_conf,
+                                      NGX_CONF=nginx_conf,
+                                      UNINSTALL_NGINX_CONF=nginx_conf),
                              timeout=60)
         text = out.stdout + out.stderr
         check("install.sh --uninstall exits 0 and removes the merger",

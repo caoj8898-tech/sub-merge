@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v3.5 tests: one-click rotate all — the merger side (rotate_pending).
+"""v3.6 tests: one-click rotate all — the merger side (rotate_pending).
 
 menu option 3 flags every registered source except the local one
 (DD) for a credential rotation. The flag lives in the registry

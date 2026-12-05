@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v3.5 tests: the agent uninstall (agent/uninstall-agent.sh,
+"""v3.6 tests: the agent uninstall (agent/uninstall-agent.sh,
 agent/install-agent.sh --uninstall).
 
 The agent uninstall removes the agent from a host: the

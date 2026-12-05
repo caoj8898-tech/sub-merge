@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.5 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.6 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -84,7 +84,7 @@ if [ "$DO_UNINSTALL_ALL" = "1" ]; then
   UNINSTALL_ALL=1 exec bash "$DIR/uninstall.sh"
 fi
 
-echo "== sub-merge v3.5 install =="
+echo "== sub-merge v3.6 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.
@@ -132,9 +132,12 @@ systemctl enable sub-merge.service
 # code keeps serving), and the fallback may rewrite the config's
 # listen mode, which also needs a restart to take effect — one
 # restart covers both.
-
-TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['token'])")"
-REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['register_token'])")"
+# NOTE: TOKEN/REGISTER_TOKEN are read AFTER the restart below, not
+# here. On a fresh install the config holds CHANGE-ME placeholders
+# and sub_merge.py generates the real tokens on first start
+# (load_config) and saves them back — reading them before the
+# restart prints the placeholders, applies nginx locations for the
+# wrong tokens, and makes self-register fail with 403.
 # Where does this server's own subscription live? (for the printed URLs)
 # install.env stores values quoted, e.g. WIZ_ARGO_DOMAIN='sub.example.com' —
 # strip the surrounding quotes or the printed URLs (and self-register)
@@ -217,6 +220,35 @@ if [ "$TCP_FALLBACK" = "1" ]; then IS_TCP=1; else case "$LISTEN_MODE" in tcp:*) 
 systemctl restart sub-merge.service
 sleep 1
 systemctl status sub-merge.service --no-pager -l | head -n 20
+
+# BUGFIX (v3.6, 2026-12-05): read the tokens AFTER the restart.
+# On a fresh install the config holds CHANGE-ME placeholders and
+# sub_merge.py generates the real tokens on first start (load_config)
+# and saves them back. Reading them before the restart (as v3.5 did)
+# printed the placeholders, applied nginx locations for the wrong
+# tokens, and made self-register fail with 403 (the merger only
+# accepts the real register token) — total stayed 0. Wait briefly
+# for the service to generate them, then verify they are real.
+TOKEN=""; REGISTER_TOKEN=""
+for _try in 1 2 3 4 5; do
+  TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['token'])" 2>/dev/null)"
+  REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['register_token'])" 2>/dev/null)"
+  case "$TOKEN" in *CHANGE-ME*|"") sleep 1; continue ;; esac
+  case "$REGISTER_TOKEN" in *CHANGE-ME*|"") sleep 1; continue ;; esac
+  break
+done
+case "$TOKEN" in
+  *CHANGE-ME*|"")
+    echo "ERROR: 合并服务没有生成订阅密码（配置里还是 CHANGE-ME），检查：systemctl status sub-merge"
+    exit 1
+    ;;
+esac
+case "$REGISTER_TOKEN" in
+  *CHANGE-ME*|"")
+    echo "ERROR: 合并服务没有生成注册密钥（配置里还是 CHANGE-ME），检查：systemctl status sub-merge"
+    exit 1
+    ;;
+esac
 
 # The merged link's host: shared derivation (merger-url.sh, v3.4).
 # TCP listen -> http://<IP>:<port>; tunnel domain -> https://<domain>;

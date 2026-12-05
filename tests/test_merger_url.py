@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v3.5 tests for merger-url.sh: the shared merger-URL derivation.
+"""v3.6 tests for merger-url.sh: the shared merger-URL derivation.
 
 Priority: (1) config "listen" is tcp:host:port -> the merger is
 reached directly on that port, http://<SERVER_IP>:<port>;

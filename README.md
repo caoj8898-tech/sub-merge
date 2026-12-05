@@ -1,4 +1,4 @@
-# sub-merge v3.5 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.6 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -124,7 +124,7 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
 手动源永不过期。能装 agent 的服务器不用写在这里。
 
-## 管理菜单（v3.5）
+## 管理菜单（v3.6）
 
 在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
 `/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
@@ -372,7 +372,7 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   选择、`--include "1-2"` 选回两个、`--include all` 清空回全部；
   v3.4 的 `agent/rotate.sh` 也装到位且可执行；v3.5 的
   `agent/uninstall-agent.sh` 也装到位且可执行）。
-- `python3 tests/test_install_merger.py`：**21/21 通过**（真的
+- `python3 tests/test_install_merger.py`：**26/26 通过**（真的
   跑一遍 `install.sh`，装完输出里有且只有一行 agent 安装命令，是
   完整的一键命令——下载 + 合并地址 + 上报密码 + `--name CC` 都已填好，
   还写了 Oracle 改 `--name Oracle` 的说明，输出里没有任何占位符，
@@ -384,7 +384,11 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   装完本地检查显示的是中文状态，不是 JSON；没有隧道域名时总链接带
   nginx 端口（`http://IP:8080/...`）；nginx 端口被别的程序占了或没
   有 nginx 配置时自动改成直连 TCP（`tcp:0.0.0.0:18080`，链接跟着变），
-  nginx 可用时走 Unix socket；`install.sh --uninstall` 卸载干净）。
+  nginx 可用时走 Unix socket；`install.sh --uninstall` 卸载干净；
+  v3.6 全新安装（配置里还是 CHANGE-ME 占位密码）：安装程序在重启
+  合并服务之后才读密码，印出来的总链接、状态地址、注册密钥、agent
+  一键命令和二维码都是服务启动时生成的真密码，配置里也换成了真密码，
+  nginx 转发用的也是真密码，输出里没有任何 CHANGE-ME）。
 - `python3 tests/test_menu.py`：**44/44 通过**（真的跑一遍
   `menu.sh`，选 1 换全部凭证——UUID 和 Trojan 密码都换了新值、订阅
   密码也换了新的 32 位字母数字、上报密码没动、其他字段没丢、sing-box
@@ -395,7 +399,7 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   页状态页一样的几行：总数、台数、每台 `[前缀] 名字：几个节点，上次
   上报几秒前`，CC 那种只并一部分显示“已选 2 / 共 3 个节点”），不是
   JSON；`--format-status` 直接喂 JSON 也一样，喂错的会干净失败；输错
-  选项会重新问；没装合并服务时报错清楚；菜单五个选项（1、2、3、4、0）
+  选项会重新问；没装合并服务时报错清楚；菜单六个选项（1、2、3、4、5、0）
   都是粗体黄色；没有隧道域名时新总链接带 nginx 端口
   （`http://IP:8080/...`）；选 3 一键换全部服务器凭证——本机换好、CC
   和 Oracle 被标记轮换（DD 自己不在里面），选 n 取消什么都不换；
