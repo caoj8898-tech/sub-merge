@@ -23,6 +23,26 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD_TOKEN = "tok-old-11111111"
 REGISTER_TOKEN = "reg-test-22222222"
+# Canned /status JSON mirroring a real three-server merge (DD 3/3,
+# CC 3 nodes with 2 selected, Oracle 4/4) — the menu's status view
+# and --format-status must render it as Chinese, like the web page.
+CANNED_STATUS = {
+    "version": "v3.2 (2026.12.05)", "total": 9,
+    "sources": [
+        {"name": "DD", "prefix": "DD", "derived_from": "prefix",
+         "source": "registered", "hostname": "dedirock-923281648",
+         "last_seen_age": 67, "ok": True, "count": 3, "kept": 3,
+         "error": "", "include": [], "missing": []},
+        {"name": "CC", "prefix": "CC", "derived_from": "name",
+         "source": "registered", "hostname": "corg",
+         "last_seen_age": 129, "ok": True, "count": 3, "kept": 2,
+         "error": "", "include": ["<J> VLESS-WS-TLS", "<J> Trojan-WS"],
+         "missing": []},
+        {"name": "Oracle", "prefix": "Oracle", "derived_from": "name",
+         "source": "registered", "hostname": "oracle",
+         "last_seen_age": 45, "ok": True, "count": 4, "kept": 4,
+         "error": "", "include": [], "missing": []},
+    ]}
 
 
 def main():
@@ -46,9 +66,8 @@ def main():
                     "exit 0\n" % tmp)
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\necho \"$@\" >> %s/curl.log\n"
-                    "echo '{\"version\":\"v3.2 (2026.12.05)\",\"total\":3,"
-                    "\"sources\":[{\"name\":\"DD\",\"count\":3}]}'\n"
-                    "exit 0\n" % tmp)
+                    "echo '%s'\n"
+                    "exit 0\n" % (tmp, json.dumps(CANNED_STATUS, ensure_ascii=False)))
         for name in ("systemctl", "curl"):
             os.chmod(os.path.join(fakebin, name), 0o755)
 
@@ -132,17 +151,50 @@ def main():
         check("register token noted as untouched",
               "上报密码没动" in text, text[-2000:])
 
-        # --- 2. status, then exit
+        # --- 2. status, then exit: Chinese like the web page, not JSON
         seed_config()
         out = run_menu("2\n0\n")
         text = out.stdout + out.stderr
-        check("status output shown",
-              '"total":3' in text, text[-2000:])
+        check("status shows Chinese like the web page",
+              "sub-merge 合并订阅状态" in text
+              and "合并节点总数：9" in text
+              and "已注册服务器：3 台" in text
+              and "[DD] DD：3 个节点，上次上报 67 秒前" in text
+              and "[CC] CC：已选 2 / 共 3 个节点，上次上报 129 秒前" in text
+              and "[Oracle] Oracle：4 个节点，上次上报 45 秒前" in text,
+              text[-2000:])
+        check("status shows no raw JSON keys",
+              '"total"' not in text and "last_seen_age" not in text
+              and '"sources"' not in text, text[-2000:])
         with open(os.path.join(tmp, "curl.log")) as f:
             curls = f.read()
         check("status fetched via Unix socket with the token path",
               "--unix-socket" in curls
               and ("/%s/status" % OLD_TOKEN) in curls, curls)
+
+        # --- direct --format-status: stdin JSON -> Chinese text
+        fmt = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "sub_merge.py"),
+             "--format-status"],
+            input=json.dumps(CANNED_STATUS, ensure_ascii=False),
+            capture_output=True, text=True, timeout=30)
+        check("--format-status prints the web page's Chinese lines",
+              fmt.returncode == 0
+              and "[DD] DD：3 个节点，上次上报 67 秒前" in fmt.stdout
+              and "[CC] CC：已选 2 / 共 3 个节点，上次上报 129 秒前" in fmt.stdout,
+              fmt.stdout + fmt.stderr)
+        fmt = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "sub_merge.py"),
+             "--format-status"],
+            input="not json", capture_output=True, text=True, timeout=30)
+        check("--format-status rejects garbage stdin",
+              fmt.returncode != 0, fmt.stdout + fmt.stderr)
+        fmt = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "sub_merge.py"),
+             "--format-status"],
+            input="{}", capture_output=True, text=True, timeout=30)
+        check("--format-status rejects a non-status dict",
+              fmt.returncode != 0, fmt.stdout + fmt.stderr)
 
         # --- 3. invalid choice re-prompts, then exit works
         out = run_menu("9\n0\n")

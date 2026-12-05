@@ -145,6 +145,9 @@ def main():
             syscalls = f.read()
         check("service was restarted (not just enabled)",
               "restart sub-merge.service" in syscalls, syscalls)
+        check("local check shows Chinese status, not raw JSON",
+              "合并节点总数：0" in text and "还没有服务器注册进来" in text
+              and '"total":0' not in text, text[-2000:])
         check("menu installed with a `sub` shortcut, old name removed",
               os.path.isfile("/opt/sub-merge/menu.sh")
               and os.path.islink("/usr/local/bin/sub")

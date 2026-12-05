@@ -99,13 +99,17 @@ PYEOF
 }
 
 show_status() {
-  local token
+  local token body
   token="$(cfg_val token)" || {
     echo "读不出 $CONF 里的 token。"
     return 1
   }
-  curl -fsS --unix-socket "$SOCK" "http://localhost/${token}/status" | head -n 40 \
-    || echo "状态查不到 —— 合并服务没在跑？看 systemctl status sub-merge。"
+  body="$(curl -fsS --unix-socket "$SOCK" "http://localhost/${token}/status" 2>/dev/null)" || {
+    echo "状态查不到 —— 合并服务没在跑？看 systemctl status sub-merge。"
+    return 1
+  }
+  printf '%s' "$body" | python3 "$INSTALL_DIR/sub_merge.py" --format-status \
+    || { echo "状态返回的不是 JSON，原始内容：$body"; return 1; }
 }
 
 while true; do

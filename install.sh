@@ -113,7 +113,12 @@ echo -e "\033[1;33m扫码添加订阅（备注名：合并订阅）：\033[0m"
 python3 "$DIR/sub_merge.py" --qr-text "$MERGER_HOST/$TOKEN/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" || echo "（二维码生成失败，用上面的链接添加）"
 echo ""
 echo "Local check (via Unix socket):"
-curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}/status" | head -n 40 || echo "socket check failed — see systemctl status sub-merge above"
+if _status_json="$(curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}/status" 2>/dev/null)"; then
+  printf '%s' "$_status_json" | python3 "$DIR/sub_merge.py" --format-status \
+    || echo "socket check failed — see systemctl status sub-merge above"
+else
+  echo "socket check failed — see systemctl status sub-merge above"
+fi
 
 if [ "$DO_NGINX" = "1" ]; then
   echo ""

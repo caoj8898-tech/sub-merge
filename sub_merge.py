@@ -935,6 +935,38 @@ def stat_summary(s):
     return "%d 个节点" % s["count"]
 
 
+def format_status_text(data):
+    """Chinese terminal rendering of a /status JSON dict, mirroring
+    the browser status page (same labels, same per-source lines):
+    version, total, registered count, then one line per source
+    "[prefix] name：summary，上次上报 N 秒前". Used by menu.sh
+    option 2 and install.sh's local check, so the terminal shows
+    Chinese like the web page instead of raw JSON. Returns "" on
+    bad input (caller prints its own error)."""
+    if not isinstance(data, dict) or not isinstance(data.get("sources"), list):
+        return ""
+    stats = data["sources"]
+    lines = ["sub-merge 合并订阅状态",
+             "版本：%s" % data.get("version", VERSION),
+             "合并节点总数：%d" % (data.get("total") or 0),
+             "已注册服务器：%d 台" % len(stats)]
+    if not stats:
+        lines.append("还没有服务器注册进来，合并订阅是空的。请在合并器那台服务器上重新跑一遍一键安装（会自动注册本机），再在 CC、Oracle 等服务器上装 agent，5 分钟内就会出现在这里。")
+    else:
+        for s in stats:
+            s2 = {"ok": bool(s.get("ok")), "count": s.get("count") or 0,
+                  "kept": s.get("kept") or 0, "error": s.get("error") or "",
+                  "include": s.get("include") or [],
+                  "missing": s.get("missing") or []}
+            line = "[%s] %s：%s" % (s.get("prefix", ""), s.get("name", ""),
+                                   stat_summary(s2))
+            age = s.get("last_seen_age")
+            if age is not None:
+                line += "，上次上报 %d 秒前" % age
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _random_token(nbytes=24):
     return base64.urlsafe_b64encode(
         os.urandom(nbytes)).decode().rstrip("=").replace("-", "x").replace("_", "y")
@@ -1275,11 +1307,25 @@ def main():
                     help="print the QR code for URL as terminal text and exit (used by install.sh)")
     ap.add_argument("--list-nodes", default=None, metavar="URL",
                     help="print this subscription's node names, numbered, and exit (used by install-agent.sh to let the user pick nodes)")
+    ap.add_argument("--format-status", action="store_true",
+                    help="read a /status JSON dict from stdin and print it as Chinese terminal text, then exit (used by menu.sh and install.sh so the terminal shows Chinese like the web page)")
     args = ap.parse_args()
     if args.qr_text is not None:
         out = qr_text(args.qr_text)
         if not out:
             print("qr too long\n", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
+    if args.format_status:
+        try:
+            data = json.load(sys.stdin)
+        except Exception:
+            print("format-status: stdin is not JSON", file=sys.stderr)
+            return 1
+        out = format_status_text(data)
+        if not out:
+            print("format-status: not a /status dict", file=sys.stderr)
             return 1
         print(out)
         return 0
