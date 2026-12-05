@@ -525,18 +525,26 @@ def qr_text(text):
     """QR code for `text` as ANSI half-block terminal text, or '' if too long.
 
     Same matrix as qr_svg (so it scans identically), rendered with
-    Unicode half-blocks and explicit black-on-white ANSI colors so it
-    reads on any terminal theme — on a dark-background terminal the
-    plain characters alone would show the code inverted (light modules
-    on a dark background), which most scanners cannot read.
+    Unicode half-blocks and explicit black-on-bright-white ANSI colors
+    so it reads on any terminal theme — on a dark-background terminal
+    the plain characters alone would show the code inverted (light
+    modules on a dark background), which most scanners cannot read.
     Each terminal cell is 1 module wide x 2 modules tall.
-    Used by install.sh to print a scannable code in the terminal.
+    The colors are set and reset on EVERY row: setting them once for
+    the whole code lets the background bleed across the rest of each
+    terminal line (background-color-erase), painting a big white/grey
+    block beside the code. Bright white (107), not plain white (47):
+    the palette's plain white renders as grey on many terminals.
+    Quiet zone is 2 modules (not the spec's 4) to keep the terminal
+    code compact; the dark terminal background around it still gives
+    a sharp boundary. Used by install.sh to print a scannable code
+    in the terminal.
     """
     matrix = qr_modules(text)
     if matrix is None:
         return ""
     size = len(matrix)
-    quiet = 4
+    quiet = 2
     total = size + quiet * 2
 
     def dark(r, c):
@@ -557,10 +565,11 @@ def qr_text(text):
                 row.append("▄")
             else:
                 row.append(" ")
-        rows.append("".join(row))
-    # \x1b[30;47m = black text on white background for the whole code,
-    # \x1b[0m resets it afterwards.
-    return "\x1b[30;47m" + "\n".join(rows) + "\x1b[0m"
+        # \x1b[30;107m = black text on bright-white background, only
+        # for this row; \x1b[0m resets it before the newline, so the
+        # background never extends past the code.
+        rows.append("\x1b[30;107m" + "".join(row) + "\x1b[0m")
+    return "\n".join(rows)
 
 
 def rename_link(link, prefix):

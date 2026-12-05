@@ -4,6 +4,7 @@
 length and for short / long texts. Run: python3 tests/test_qr.py
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,7 @@ def parse_qr_text(out):
     the terminal rendering encodes exactly the same modules as
     qr_svg (which zbar already verified), so the terminal code scans
     to the same text."""
-    out = out.replace("\x1b[30;47m", "").replace("\x1b[0m", "")
+    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
     rows = out.strip("\n").split("\n")
     if not rows:
         return None
@@ -42,7 +43,7 @@ def parse_qr_text(out):
                 pass
             else:
                 return None
-    quiet = 4
+    quiet = 2
     size = total - quiet * 2
     return [[grid[r + quiet][c + quiet] for c in range(size)]
             for r in range(size)]
@@ -83,8 +84,13 @@ def main():
         parsed = parse_qr_text(qr_text(txt))
         check("qr_text round-trips len %d" % len(txt), parsed == m, parsed)
     t = qr_text(texts[1])
-    check("qr_text sets black-on-white for any terminal theme",
-          t.startswith("\x1b[30;47m") and t.endswith("\x1b[0m"), t[:20])
+    check("qr_text uses bright white (107), not grey-looking plain white (47)",
+          "\x1b[30;107m" in t and "\x1b[47m" not in t, t[:20])
+    check("qr_text resets colors at the end of every row (no background bleed)",
+          all(line.endswith("\x1b[0m") for line in t.split("\n")), t[:40])
+    check("qr_text is compact (quiet zone 2)",
+          len(re.sub(r"\x1b\[[0-9;]*m", "", t).split("\n")[0]) ==
+          len(qr_modules(texts[1])) + 4, t[:40])
     check("qr_text uses half-block characters",
           any(ch in t for ch in ("▀", "▄", "█")), t[:40])
     out = subprocess.run(
