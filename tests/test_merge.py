@@ -188,6 +188,18 @@ def main():
         checks.append(("status HTML shows QR and 合并订阅",
                        status == 200 and "<svg" in body.decode()
                        and "合并订阅" in body.decode(), body[:200]))
+        # Code pages: a browser opening /sub or /sub.txt gets an HTML
+        # page with a 240px QR (double the status page's 120px);
+        # clients (no text/html in Accept) still get the raw subscription.
+        status, body = get(base + "/sub", headers={"Accept": "text/html"})
+        checks.append(("/sub browser page shows 240px QR and code",
+                       status == 200 and 'width="240"' in body.decode()
+                       and "<pre>" in body.decode()
+                       and "合并订阅" in body.decode(), body[:200]))
+        status, body = get(base + "/sub.txt", headers={"Accept": "text/html"})
+        checks.append(("/sub.txt browser page shows 240px QR and links",
+                       status == 200 and 'width="240"' in body.decode()
+                       and "vless://" in body.decode(), body[:200]))
         try:
             get("http://127.0.0.1:26100/wrong-token/sub")
             checks.append(("wrong token 404", False))

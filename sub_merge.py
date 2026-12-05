@@ -1054,6 +1054,26 @@ def make_handler(merger, token, register_token):
                             "application/json; charset=utf-8")
                 elif parts[1] == "sub.txt":
                     _, plain, _ = merger.merged()
+                    # 浏览器打开看明文代码时，显示带 240px 二维码的页面；
+                    # 客户端拉订阅时（Accept 里没有 text/html）仍返回
+                    # 原始明文，不影响任何客户端。
+                    if "text/html" in (self.headers.get("Accept") or ""):
+                        total = len([ln for ln in plain.splitlines()
+                                     if ln.strip()])
+                        page = (
+                            "<html><head><meta charset=utf-8>"
+                            "<title>合并订阅</title></head><body>"
+                            "<h1>合并订阅</h1>"
+                            "<p>合并节点总数：<b>%d</b></p>"
+                            "<p>扫码添加订阅（备注名：合并订阅）：</p>%s"
+                            "<p>合并订阅链接：<code>%s</code></p>"
+                            "<p>明文订阅（一行一个节点）：</p><pre>%s</pre>"
+                            "</body></html>" % (
+                                total, qr_svg(self._merged_url(), px=240),
+                                html.escape(self._merged_url()),
+                                html.escape(plain)))
+                        self._send(200, page, "text/html; charset=utf-8")
+                        return
                     # #profile-title is the in-content name: clients that
                     # decode the subscription see it as the profile name.
                     # The HTTP headers below are the first-priority name
@@ -1064,6 +1084,28 @@ def make_handler(merger, token, register_token):
                                extra_headers=_PROFILE_HEADERS)
                 else:
                     b64, plain, _ = merger.merged()
+                    if "text/html" in (self.headers.get("Accept") or ""):
+                        total = len([ln for ln in plain.splitlines()
+                                     if ln.strip()])
+                        titled_plain = "#profile-title: base64:%s\n%s" % (
+                            PROFILE_TITLE_B64, plain)
+                        titled_b64 = base64.b64encode(
+                            titled_plain.encode("utf-8")).decode("ascii")
+                        page = (
+                            "<html><head><meta charset=utf-8>"
+                            "<title>合并订阅</title></head><body>"
+                            "<h1>合并订阅</h1>"
+                            "<p>合并节点总数：<b>%d</b></p>"
+                            "<p>扫码添加订阅（备注名：合并订阅）：</p>%s"
+                            "<p>合并订阅链接：<code>%s</code></p>"
+                            "<p>base64 订阅代码（客户端直接粘贴上面链接就行，"
+                            "不用手动复制这段）：</p><pre>%s</pre>"
+                            "</body></html>" % (
+                                total, qr_svg(self._merged_url(), px=240),
+                                html.escape(self._merged_url()),
+                                html.escape(titled_b64)))
+                        self._send(200, page, "text/html; charset=utf-8")
+                        return
                     titled_plain = "#profile-title: base64:%s\n%s" % (
                         PROFILE_TITLE_B64, plain)
                     titled_b64 = base64.b64encode(
