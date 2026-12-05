@@ -1,0 +1,72 @@
+#!/bin/bash
+# sub-merge agent installer v3.0 — run ON each sing-box server that should
+# appear in the merged subscription (including the merger host itself).
+# After this, the server reports its own subscription URL to the merger
+# every 5 minutes; tunnel-domain / UUID changes need no manual edit.
+#
+# Usage:
+#   bash install-agent.sh --merger-url https://dd.corg.cc.cd \
+#                         --register-token <secret-from-merger-install>
+#   Optional: --name CC --prefix CC
+#   Or run with no args and answer the two prompts.
+# Existing /etc/sub-merge-agent.conf is kept (re-run to change it: pass
+# the args again, they overwrite the two values, NAME/PREFIX only if given).
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MERGER_URL=""
+REGISTER_TOKEN=""
+NAME=""
+PREFIX=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --merger-url) MERGER_URL="$2"; shift 2 ;;
+    --register-token) REGISTER_TOKEN="$2"; shift 2 ;;
+    --name) NAME="$2"; shift 2 ;;
+    --prefix) PREFIX="$2"; shift 2 ;;
+    *) echo "unknown arg: $1"; exit 1 ;;
+  esac
+done
+[ -n "$MERGER_URL" ] || { printf 'Merger URL (e.g. https://dd.corg.cc.cd): '; read -r MERGER_URL; }
+[ -n "$REGISTER_TOKEN" ] || { printf 'Register token (from the merger install output): '; read -r REGISTER_TOKEN; }
+[ -n "$MERGER_URL" ] && [ -n "$REGISTER_TOKEN" ] || { echo "merger URL and register token are both required"; exit 1; }
+MERGER_URL="${MERGER_URL%/}"
+
+echo "== sub-merge agent v3.0 install =="
+[ -f /etc/sing-box/install.env ] || { echo "ERROR: no sing-box install found (/etc/sing-box/install.env) — this agent only runs on a sing-box server."; exit 1; }
+mkdir -p /opt/sub-merge-agent
+cp "$DIR/register.sh" /opt/sub-merge-agent/register.sh
+chmod +x /opt/sub-merge-agent/register.sh
+# Keep an existing NAME/PREFIX when re-running without them.
+# (CLI values win over the saved ones.)
+_cli_name="$NAME"; _cli_prefix="$PREFIX"
+if [ -f /etc/sub-merge-agent.conf ]; then
+  # shellcheck disable=SC1091
+  . /etc/sub-merge-agent.conf
+fi
+NAME="${_cli_name:-$NAME}"; PREFIX="${_cli_prefix:-$PREFIX}"
+cat > /etc/sub-merge-agent.conf <<EOF
+# sub-merge agent config — created by install-agent.sh. The register token
+# is a secret: it lets this server add itself to the merged subscription.
+MERGER_URL="$MERGER_URL"
+REGISTER_TOKEN="$REGISTER_TOKEN"
+NAME="$NAME"
+PREFIX="$PREFIX"
+EOF
+chmod 600 /etc/sub-merge-agent.conf
+cp "$DIR/sub-merge-agent.service" /etc/systemd/system/sub-merge-agent.service
+cp "$DIR/sub-merge-agent.timer" /etc/systemd/system/sub-merge-agent.timer
+systemctl daemon-reload
+systemctl enable --now sub-merge-agent.timer
+echo ""
+echo "Local subscription URL this server will report:"
+SB_INSTALL_ENV=/etc/sing-box/install.env bash /opt/sub-merge-agent/register.sh build-url
+echo ""
+echo "Registering now..."
+if bash /opt/sub-merge-agent/register.sh; then
+  echo "Registered. It will re-report every 5 minutes (sub-merge-agent.timer)."
+  echo "Check on the merger: curl -fsS https://<merger-host>/<TOKEN>/status"
+else
+  echo "First register failed — check the merger URL / register token, then run:"
+  echo "  bash /opt/sub-merge-agent/register.sh"
+  exit 1
+fi

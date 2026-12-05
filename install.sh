@@ -1,51 +1,52 @@
 #!/bin/bash
-# sub-merge v2.0 installer — run on the VPS that will host the merged link
-# (recommended: DD 107.174.123.59, it has the fixed tunnel dd.corg.cc.cd).
-# Usage:
-#   1. Edit config.json first (copy config.example.json -> config.json,
-#      fill in the real /<UUID>/sub URLs and a random token; a source
-#      needs NO name — without one the prefix is auto-derived from
-#      its URL, see README "未知服务器怎么标识").
-#   2. bash install.sh            (installs service, does NOT touch sing-box)
-#   3. bash install.sh --nginx    (also adds an nginx proxy so the merged
-#      link works through the existing fixed tunnel:
-#      https://dd.corg.cc.cd/<TOKEN>/sub)
-# Existing config.json is NEVER overwritten on re-install.
+# sub-merge v3.0 installer — run on ANY VPS that will host the merged link.
+# No source URL is typed here any more: the merger auto-generates its two
+# tokens, and every sing-box server (including this one) registers itself
+# with agent/install-agent.sh. Install on whichever server you like —
+# DD (fixed tunnel dd.corg.cc.cd) is recommended, but any host works,
+# and moving the merger to another server later is just re-running this.
 #
-# Port safety (v2.0): the service listens on a Unix socket by default
+# Usage:
+#   bash install.sh            (installs service, prints TOKEN + REGISTER_TOKEN)
+#   bash install.sh --nginx    (also adds the nginx proxy so the merged link
+#      works through this server's Argo tunnel:
+#      https://<tunnel-domain>/<TOKEN>/sub)
+#   bash install.sh --nginx --register-self [--name CC]
+#                              (also install the agent on THIS server so it
+#                               reports its own subscription URL)
+# Existing /etc/sub-merge/config.json is NEVER overwritten on re-install.
+# The two tokens are printed once at first install — save them. The public
+# TOKEN goes in the client link; REGISTER_TOKEN is the agent secret and
+# must never be shared in a client link or a public repo.
+#
+# Port safety (v2.0+): the service listens on a Unix socket by default
 # (/run/sub-merge/sub-merge.sock), NOT a TCP port, so it cannot take a
-# node port and no node can take its port. If config sets a TCP listen
-# instead, the service auto-picks a free port outside the node ranges
-# (never s-ui xray 20390-29023) and prints the port it actually uses.
+# node port and no node can take its port.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="/opt/sub-merge"
 CONF_DIR="/etc/sub-merge"
+DO_NGINX=0
+DO_REGISTER_SELF=0
+SELF_NAME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --nginx) DO_NGINX=1; shift ;;
+    --register-self) DO_REGISTER_SELF=1; shift ;;
+    --name) SELF_NAME="${2:-}"; shift 2 ;;
+    *) echo "unknown arg: $1"; exit 1 ;;
+  esac
+done
 
-echo "== sub-merge v2.0 install =="
-[ -f "$DIR/config.json" ] || { echo "ERROR: $DIR/config.json not found — copy config.example.json to config.json and fill in the sub URLs + token first."; exit 1; }
-python3 -c "import json; c=json.load(open('$DIR/config.json')); assert c.get('token') and 'CHANGE-ME' not in c['token'], 'token not set'; [ (_ for _ in ()) if 'CHANGE-ME' not in s['url'] else (_ for _ in ()).throw(SystemExit('source #%d URL still placeholder' % (i+1))) for i,s in enumerate(c['sources']) ]; print('config OK:', len(c['sources']), 'sources')"
-
-# Pre-flight: warn if the configured TCP port (if any) is already in use,
-# and say who owns it — the service itself would auto-pick another port,
-# but the operator should know before nginx is pointed at the old one.
-python3 - "$DIR/config.json" <<'PY'
-import json, socket, sys
-c = json.load(open(sys.argv[1]))
-listen = c.get("listen", "")
-if listen.startswith("tcp:"):
-    host, _, port = listen[4:].rpartition(":")
-    s = socket.socket()
-    try:
-        s.bind((host or "127.0.0.1", int(port)))
-        print(f"TCP port {port} is free.")
-    except OSError as e:
-        print(f"WARNING: TCP port {port} is already in use ({e}) — sub-merge will auto-pick a free port outside the node ranges; check 'ss -tlnp' for the owner.")
-    finally:
-        s.close()
-else:
-    print("Listen mode: Unix socket (no TCP port, no conflict possible).")
-PY
+echo "== sub-merge v3.0 install =="
+# Config: v3 needs no hand-filled source URLs. If there is no config yet,
+# start from the example (tokens are CHANGE-ME there); sub_merge.py
+# auto-generates both tokens on first start and saves them back.
+if [ ! -f "$DIR/config.json" ]; then
+  cp "$DIR/config.example.json" "$DIR/config.json"
+  echo "Created $DIR/config.json from the example (tokens will be auto-generated)."
+fi
+python3 -c "import json; c=json.load(open('$DIR/config.json')); print('manual sources in config:', len(c.get('sources') or []), '(0 is normal in v3 — servers register themselves)')"
 
 mkdir -p "$INSTALL_DIR" "$CONF_DIR"
 cp "$DIR/sub_merge.py" "$INSTALL_DIR/sub_merge.py"
@@ -57,36 +58,68 @@ else
   chmod 600 "$CONF_DIR/config.json"
   echo "Installed config to $CONF_DIR/config.json"
 fi
+# Registry lives next to the installed config; keep it across re-installs.
+[ -f "$CONF_DIR/registry.json" ] || echo '{"sources":[]}' > "$CONF_DIR/registry.json"
+chmod 600 "$CONF_DIR/registry.json" 2>/dev/null || true
 cp "$DIR/systemd/sub-merge.service" /etc/systemd/system/sub-merge.service
 systemctl daemon-reload
 systemctl enable --now sub-merge.service
 sleep 1
 systemctl status sub-merge.service --no-pager -l | head -n 20
+
 TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['token'])")"
-SOCK="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json')).get('listen','unix:/run/sub-merge/sub-merge.sock').removeprefix('unix:'))" 2>/dev/null || echo /run/sub-merge/sub-merge.sock)"
+REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['register_token'])")"
+# Where does this server's own subscription live? (for the printed URLs)
+TUNNEL_DOMAIN="$(grep -E '^WIZ_ARGO_DOMAIN=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || echo "")"
+SERVER_IP="$(grep -E '^WIZ_SERVER_ADDR=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || hostname -I 2>/dev/null | awk '{print $1}')"
+if [ -n "$TUNNEL_DOMAIN" ]; then MERGER_HOST="https://$TUNNEL_DOMAIN"; else MERGER_HOST="http://$SERVER_IP"; fi
+echo ""
+echo "================ SAVE THESE ================"
+echo "Merged subscription: $MERGER_HOST/$TOKEN/sub"
+echo "Status:              $MERGER_HOST/$TOKEN/status"
+echo "Register token (agent secret, DO NOT put in a client link): $REGISTER_TOKEN"
+echo "Register endpoint:   $MERGER_HOST/$REGISTER_TOKEN/register"
+echo "============================================"
 echo ""
 echo "Local check (via Unix socket):"
-curl -fsS --unix-socket "$SOCK" "http://localhost/${TOKEN}/status" | head -n 40 || echo "socket check failed — see systemctl status sub-merge above"
+curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}/status" | head -n 40 || echo "socket check failed — see systemctl status sub-merge above"
 
-if [ "${1:-}" = "--nginx" ]; then
+if [ "$DO_NGINX" = "1" ]; then
   echo ""
-  echo "== nginx proxy (through the existing fixed tunnel) =="
+  echo "== nginx proxy (through this server's Argo tunnel) =="
   cat > /etc/nginx/conf.d/sub-merge.conf <<'EOF'
-# sub-merge: proxy /<token>/sub through the existing Argo tunnel (port 8080 nginx).
+# sub-merge: proxy through the existing Argo tunnel (port 8080 nginx).
 # Upstream is the Unix socket — no TCP port involved.
-# The token is part of the path, so this location only matches token paths.
-location ~ ^/[A-Za-z0-9_-]{8,}/(sub|sub\.txt|status)$ {
+# The token is part of the path, so each location only matches its token.
+# /<TOKEN>/sub|sub.txt|status = the merged subscription (public link)
+# /<REGISTER_TOKEN>/register|unregister = agent registration (secret)
+location ~ ^/[A-Za-z0-9_-]{8,}/(sub|sub\.txt|status|register|unregister)$ {
     proxy_pass http://unix:/run/sub-merge/sub-merge.sock;
     proxy_set_header Host $host;
     proxy_http_version 1.1;
+    client_max_body_size 16k;
 }
 EOF
   nginx -t && systemctl reload nginx
-  echo "Merged subscription (via tunnel): https://<tunnel-domain>/${TOKEN}/sub"
-  echo "Test it: curl -fsS https://<tunnel-domain>/${TOKEN}/status"
+  echo "Merged subscription (via tunnel): $MERGER_HOST/${TOKEN}/sub"
+  echo "Test it: curl -fsS $MERGER_HOST/${TOKEN}/status"
 fi
+
+if [ "$DO_REGISTER_SELF" = "1" ]; then
+  echo ""
+  echo "== registering this server as a source =="
+  if [ -f /etc/sing-box/install.env ]; then
+    bash "$DIR/agent/install-agent.sh" --merger-url "$MERGER_HOST" \
+      --register-token "$REGISTER_TOKEN" ${SELF_NAME:+--name "$SELF_NAME"} \
+      || echo "Self-register failed — run agent/install-agent.sh manually with the register token above."
+  else
+    echo "No local sing-box install (/etc/sing-box/install.env) — skipping self-register."
+    echo "On each sing-box server, run: bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token <token above>"
+  fi
+fi
+
 echo ""
-echo "Done. If a source URL changes (e.g. CC try-tunnel domain), edit"
-echo "$CONF_DIR/config.json and run: systemctl restart sub-merge"
-echo "To see the prefix actually used for each source (incl. auto-derived ones):"
-echo "  curl -fsS --unix-socket /run/sub-merge/sub-merge.sock http://localhost/${TOKEN}/status"
+echo "Next: on EVERY sing-box server that should appear in the merged link, run:"
+echo "  bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN [--name <name>]"
+echo "Servers report every 5 minutes; a tunnel-domain change needs no edit here."
+echo "Check what is registered: curl -fsS $MERGER_HOST/${TOKEN}/status"

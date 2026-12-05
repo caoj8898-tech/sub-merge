@@ -1,37 +1,100 @@
-# sub-merge v2.0 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.0 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
 都在一个组里。
 
-## 两个版本，先选一个
+## v3.0 自动版：不用再手填订阅链接了
 
-|  | VPS 版（`sub_merge.py`） | Cloudflare Worker 版（`cloudflare/worker.js`）★推荐 |
-|---|---|---|
-| 要服务器吗 | 要，装在 DD 上常驻 | 不要，Cloudflare 免费跑 |
-| 要端口吗 | 不要（默认 Unix socket，见下） | 不要，Cloudflare 托管 |
-| 部署 | 传文件到 DD，`bash install.sh --nginx` | Cloudflare 后台粘贴代码 + 填两个变量，5 分钟 |
-| 改源订阅 | 改 `/etc/sub-merge/config.json`，重启服务 | 改 Worker 变量 `SOURCES`，不用重新部署代码 |
-| 总链接 | `https://dd.corg.cc.cd/<TOKEN>/sub` | `https://sub.你的域名/<TOKEN>/sub`（见注意） |
-| 适合 | 已经有 DD 在跑、不想多一个 Cloudflare 依赖 | 不想占 VPS、不想管服务和端口 |
+v1/v2 有个毛病：每加一台服务器、每换一次 CC 的临时隧道域名，都得手动
+去改合并服务的配置。v3.0 改成**注册制**，一次装好，以后基本不用管：
 
-两个版本合并逻辑完全一样（前缀推导、去重、单源故障容错、60 秒缓存），
-选哪个只是部署方式不同，总链接的格式也一样。
+- 每台 sing-box 服务器上装一个很小的 agent（`agent/register.sh`，
+  每 5 分钟跑一次），自己读本机的 `/etc/sing-box/install.env`，
+  拼出自己**当前**的订阅链接，自动上报给合并服务。
+  隧道域名换了、UUID 换了、服务器重装了，下一次上报就自动更新，
+  合并服务那边不用改任何东西，客户端的总链接也永远不变。
+- 合并服务收到上报先**校验**：真的去拉一次那个订阅链接，拉到节点
+  才收下；写错的链接、空订阅、没开订阅的服务器，一律拒绝，不会
+  污染总订阅。
+- 服务器 15 分钟没上报就自动从总订阅里掉线（`/status` 里标为 stale，
+  能看到它最后一次上报是什么时候），恢复上报就自动回来。
+- 同一台服务器（按订阅里的 UUID 认）换了域名只更新同一条记录，
+  不会重复出现两次。
 
-**Worker 版注意：** `*.workers.dev` 在大陆是打不开的，客户端在国内同步
-不到。所以 Worker 一定要绑一个自己的域名（Settings -> Domains -> Custom
-domain，例如 `sub.corg.cc.cd` 或 `sub.你的域名`），再用那个域名做总链接。
-这点和 yt-jump 一样。另外 Worker 免费版每天 10 万次请求，每次同步最多
-拉 3 条源订阅（60 秒缓存），一家几口人用远远够。
+**两个密码，分清楚：**
+- `TOKEN`：总链接的密码，放在客户端链接里，
+  `https://<合并服务域名>/<TOKEN>/sub`。
+- `REGISTER_TOKEN`：agent 上报的密码，**只在服务器之间用，绝不能
+  放进客户端链接、也不能放进公开仓库**。知道它的人才能把一台
+  服务器加进总订阅。两个密码必须不一样，安装时自动生成。
 
-## 未知服务器怎么标识？（v2.0 补上的）
+## 装在哪台都行
 
-v1.0 有个缺口：只认 CC/DD/Oracle 这三个写死的名字，第 4 台不知道叫什么
-就没法标识。v2.0 里源订阅**不需要名字**，只填 URL 就行，前缀按这个
-顺序定，两个版本（VPS / Worker）规则完全相同：
+合并服务装在哪台 VPS 上都可以，DD（固定隧道 `dd.corg.cc.cd`）最
+顺手，但不是必须。以后想换一台装，重新跑一遍 `install.sh`，再让
+各台 agent 改一下上报地址（`agent/install-agent.sh` 重新跑一次，
+传新的合并服务地址和上报密码），就迁过去了，总链接的域名跟着
+合并服务走，客户端重新同步一次新链接即可。
 
-1. 配置里写了 `prefix`，就用它（最高优先级，想叫什么叫什么）
-2. 没写 `prefix`，写了 `name`，就用 `name`
+## 怎么装
+
+### 1. 装合并服务（任选一台 VPS，建议 DD）
+
+```bash
+# 把整个 sub-merge 文件夹传到服务器的 /tmp/sub-merge/，然后：
+bash install.sh --nginx --register-self
+# --nginx: 加 nginx 转发，走本机的 Argo 隧道
+# --register-self: 顺便把本机也注册成一个源（本机也是 sing-box 服务器时）
+```
+
+不用先填任何订阅链接。装完它会打印两行，**保存好**：
+
+```
+Merged subscription: https://<隧道域名>/<TOKEN>/sub
+Register token (agent secret, DO NOT put in a client link): <REGISTER_TOKEN>
+```
+
+TOKEN 和 REGISTER_TOKEN 是安装时自动生成的，存在
+`/etc/sub-merge/config.json` 里。重装不会覆盖已有的配置文件。
+
+### 2. 在每台 sing-box 服务器上装 agent（包括合并服务那台，如果没用 --register-self）
+
+```bash
+# 在 CC / DD / Oracle 每台上分别跑（agent/ 文件夹一起传上去）：
+bash agent/install-agent.sh --merger-url https://dd.corg.cc.cd \
+    --register-token <上面那个 REGISTER_TOKEN> [--name CC]
+# --name 可不填，不填就按订阅链接自动推导前缀（见下）
+```
+
+agent 会立刻上报一次，之后每 5 分钟自动上报一次
+（`sub-merge-agent.timer`）。装完去看
+`https://<隧道域名>/<TOKEN>/status`，每台都 OK、节点数对了就行。
+
+### 3. 以后加服务器 / 换服务器
+
+- **加一台**：在新服务器上跑一遍第 2 步，就进来了，不用动合并服务。
+- **换一台 / 重装一台**：重装后重新跑第 2 步，UUID 没变就自动
+  续上，变了就当新服务器注册，旧的 15 分钟后自动掉线、24 小时
+  后彻底清理。
+- **CC 换临时隧道域名**：什么都不用做，下一次上报（5 分钟内）
+  自动更新。
+- **合并服务换一台机器**：在新机器上跑第 1 步，各台 agent 重新
+  跑第 2 步（新地址 + 新上报密码），客户端换成新总链接。
+
+### 不能装 agent 的服务器怎么办
+
+比如 Oracle 那台 SSH 登不上、没法跑命令，就在合并服务的
+`/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
+手动源永不过期。能装 agent 的服务器不用写在这里。
+
+## 未知服务器怎么标识？（v2.0 就有了，v3 照用）
+
+源订阅**不需要名字**，只填 URL 就行，前缀按这个顺序定，VPS 版和
+Worker 版规则相同：
+
+1. agent 安装时写了 `--prefix` / 配置里写了 `prefix`，就用它
+2. 没写，写了 `name`，就用 `name`
 3. 两个都没写，从订阅 URL 自动推导：
 
 | 订阅 URL 长什么样 | 推导出的前缀 | 例子 |
@@ -42,56 +105,34 @@ v1.0 有个缺口：只认 CC/DD/Oracle 这三个写死的名字，第 4 台不�
 | IPv6 直连 | 最后一组 | `https://[2600:1f18::1]:8080/...` → `1` |
 | URL 填错 / 读不出来 | `server-1`、`server-2`……按顺序 | — |
 
-4. **重名自动加序号**：两台服务器推导出同一个前缀（比如两台都叫 `dd`，
-   或两个 IP 后两段相同），第二台自动变成 `dd-2`，第三台 `dd-3`，
-   不会再出现两个 `[dd]` 分不清。
-5. `/<TOKEN>/status` 会告诉你每台实际用的前缀、是从哪推导出来的
-   （`prefix` / `name` / `url-host` / `url-tunnel` / `url-ip` / `fallback`），
-   看到不顺眼的就去配置里写个 `prefix` 改掉，客户端不用动。
+4. **重名自动加序号**：两台服务器推导出同一个前缀，第二台自动
+   变成 `dd-2`，第三台 `dd-3`。
+5. `/<TOKEN>/status` 会告诉你每台实际用的前缀、是从哪推导出来的、
+   是手动源还是注册源、最后一次上报是几秒前。
 
 节点改名还是老样子：`[CC] <J> VLESS-WS-TLS`、`[123.59] <J> ...`，
 VMess 节点的名字在 base64 JSON 的 `ps` 字段里，也一起改。
-同一个节点（服务器/端口/凭证完全相同）在两份源里出现只保留一份，
-去重是在改名前按原始链接算的，不会因为前缀不同就重复。
+同一个节点在两份源里出现只保留一份，去重是在改名前按原始链接算的。
 
-## 端口 25900 会不会和节点冲突？（v2.0 补上的）
+## 端口会不会和节点冲突？
 
-先说结论：**v2.0 默认已经没有端口了，不会冲突。**
-
-v1.0 的问题你问到了点子上：25900 不是节点端口（节点端口是 sing-box /
-s-ui 监听的那些），它是合并服务自己监听的 TCP 端口，客户端从来不直接
-连它。但 25900 本身选得不好：
-
-- 它落在 s-ui 的 Xray 节点端口段 **20390–29023** 里面。哪天 s-ui 分一个
-  节点正好用到 25900，而合并服务先占了它，那个节点就起不来；反过来
-  s-ui 先占了，合并服务就起不来。两边互相都能把对方弄坏。
-- 它离 corg-panel 的 25800 只差 100，也容易看混。
-
-v2.0 的处理，分三层：
-
-1. **默认 Unix socket，不用 TCP 端口。** 服务监听
-   `/run/sub-merge/sub-merge.sock`，nginx 用
-   `proxy_pass http://unix:/run/sub-merge/sub-merge.sock;` 转发。
-   本机文件系统里的一个 socket 文件，没有端口可占，sing-box / s-ui /
-   nginx 的任何端口都碰不到它，节点不可能因此不通。服务本身也不改
-   sing-box、s-ui、corg-panel 的任何配置，不重启任何服务。
-2. **非要用 TCP 也能自动避让。** 配置里写
-   `"listen": "tcp:127.0.0.1:25900"` 时，启动先试这个口；被占了就往后
-   找，但 **跳过整个 s-ui 段 20390–29023**（不会从 25900 挪到 25901
-   那个同样危险的口），直接去动态端口段 49152–49251 找空口，并把实际
-   用的端口打印到日志里。安装脚本装之前也会先探一下，告诉你这个口
-   被谁占了。
-3. **只绑本机。** 就算用 TCP，也只绑 `127.0.0.1`，外网连不进来，
-   不用开防火墙。
+**默认已经没有端口了，不会冲突。** 服务监听 Unix socket
+`/run/sub-merge/sub-merge.sock`，nginx 用
+`proxy_pass http://unix:/run/sub-merge/sub-merge.sock;` 转发。
+本机文件系统里的一个 socket 文件，没有端口可占，sing-box / s-ui /
+nginx 的任何端口都碰不到它，节点不可能因此不通。
+非要用 TCP 也能自动避让：启动先试配置的口，被占了就往后找，但
+**跳过整个 s-ui 段 20390–29023**（25900 就在这个段里），直接去
+动态端口段 49152–49251，并把实际用的端口打印到日志里。
 
 ## 它怎么合
 
 - 每台 40 版的订阅都是 base64 编码的节点列表（一行一个链接），地址形如
   `https://<隧道域名>/<UUID>/sub` 或 `http://<IP>:8080/<UUID>/sub`。
-- 服务每次收到请求就去拉所有源订阅，解开 base64，逐行合并，再重新
-  base64 编码后返回，60 秒缓存。
-- **容错**：一台源拉不到（比如 CC 临时隧道死了），另外几台照常合并返回，
-  不会整个订阅 404，状态页会标出哪台失败了。
+- 服务每次收到请求就去拉所有源订阅（手动 + 已注册且 15 分钟内上报过
+  的），解开 base64，逐行合并，再重新 base64 编码后返回，60 秒缓存。
+- **容错**：一台源拉不到，另外几台照常合并返回，不会整个订阅 404，
+  状态页会标出哪台失败了。
 - 只支持默认的 v2rayn 格式订阅（`/<UUID>/sub`），不要填 `/clash` 那种。
 
 ## 总链接长什么样
@@ -103,67 +144,45 @@ v2.0 的处理，分三层：
 - `/<TOKEN>/sub.txt`：明文版，一行一个节点链接（排错用）
 - `/<TOKEN>/status`：每台源拉到几个节点、用的什么前缀、哪台失败了
 - `/`：状态页（不显示源订阅 URL）
+- `POST /<REGISTER_TOKEN>/register`：agent 上报（带 `{"url":...,"name":...,"prefix":...,"hostname":...}`）
+- `POST /<REGISTER_TOKEN>/unregister`：agent 注销（带 `{"server_id":...}` 或 `{"url":...}`）
 
-TOKEN 是你自己设的一串随机字符，相当于总订阅的密码，别公开。
+## Worker 版（v2.0，没变）
 
-## VPS 版安装（在 DD 上跑，107.174.123.59）
+`cloudflare/worker.js` 还是 v2.0 的手动版：变量 `SOURCES` 里手填订阅
+链接，`TOKEN` 是总链接密码。Worker 版要做到 v3 这种自动上报，需要
+KV 存储 + 上报接口，是另一套东西，v3.0 没做——VPS 版已经是自动的了，
+Worker 版留着给不想占 VPS 的人用。
 
-```bash
-# 1. 把 config.example.json 复制成 config.json，填好真实订阅链接和 TOKEN
-#    订阅链接从每台的 cj 菜单 1（看节点）里复制，就是那条 /<UUID>/sub
-#    CC 填它现在的临时隧道域名那条；DD 填 https://dd.corg.cc.cd/<UUID>/sub
-#    每条源只需要 url；name/prefix 可不填（自动推导，见上）
-#    config.example.json 里第 4 条是没有名字的示例源，不用就删掉
-# 2. 传到 DD 的 /tmp/sub-merge/，然后：
-bash install.sh            # 只装服务（Unix socket）
-bash install.sh --nginx    # 再加 nginx 转发，走固定隧道 https://dd.corg.cc.cd/<TOKEN>/sub（推荐）
-```
-
-- 服务是 Python 标准库写的，无依赖，不动 sing-box、不动 s-ui、不动 corg-panel。
-- 已有的 config.json 重装时不会被覆盖。源订阅地址变了（比如 CC 换了临时隧道域名）：
-  编辑 `/etc/sub-merge/config.json`，再 `systemctl restart sub-merge`，客户端不用动。
-- 看每台实际用的前缀：`curl -fsS --unix-socket /run/sub-merge/sub-merge.sock http://localhost/<TOKEN>/status`
-
-## Worker 版安装（不用 VPS）
-
-1. Cloudflare 后台 → Workers and Pages → Create → Worker，名字例如 `sub-merge` → Deploy → Edit code → 把 `cloudflare/worker.js` 的内容粘贴进去 → Deploy。
-2. Settings → Variables and Secrets → 加两个变量：
-   - `TOKEN` = 一串随机字符（总订阅的密码）
-   - `SOURCES` = JSON 数组，例如
-     `[{"name":"CC","url":"https://<try域名>.trycloudflare.com/<UUID>/sub"},{"name":"DD","url":"https://dd.corg.cc.cd/<UUID>/sub"},{"url":"http://107.174.123.59:8080/<UUID>/sub"}]`
-     （最后一条没写名字，会自动推导成 `[123.59]`）
-   改变量不用重新部署代码，保存就生效。
-3. Settings → Domains → Custom domain，绑一个自己的域名，例如 `sub.corg.cc.cd`。
-   总链接就是 `https://sub.corg.cc.cd/<TOKEN>/sub`。
-   也可以用 `wrangler deploy`（`cloudflare/wrangler.toml` 已备好）代替第 1 步。
+Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步不到，
+所以一定要绑自己的域名（Settings → Domains → Custom domain，例如
+`sub.corg.cc.cd`）。免费版每天 10 万次请求，家里用远远够。
 
 ## 文件
 
-- `sub_merge.py` — VPS 版服务
-- `config.example.json` — VPS 版配置模板（不要把填了真实 UUID 的 config.json 发给别人）
-- `install.sh` — VPS 版安装脚本（含可选的 nginx 转发、装前端口检查）
-- `systemd/sub-merge.service` — systemd 服务（Unix socket）
-- `cloudflare/worker.js` — Worker 版（和 VPS 版同逻辑）
-- `cloudflare/wrangler.toml` — Worker 版 wrangler 配置
+- `sub_merge.py` — VPS 版合并服务（v3.0 注册制）
+- `config.example.json` — 配置模板（`sources` 平时是空数组，手动源才填）
+- `install.sh` — 合并服务安装（自动生成两个密码，可选 nginx + 本机自注册）
+- `agent/register.sh` — agent 上报脚本（读本机 install.env 自动拼订阅链接）
+- `agent/install-agent.sh` — agent 安装（写配置 + 装 systemd timer，每 5 分钟上报）
+- `agent/sub-merge-agent.service` / `agent/sub-merge-agent.timer` — agent 的 systemd 文件
+- `systemd/sub-merge.service` — 合并服务的 systemd 服务（Unix socket）
+- `cloudflare/worker.js` / `cloudflare/wrangler.toml` — Worker 版（v2.0 手动版）
 - `cloudflare/test_worker.mjs` — Worker 版本地测试
-- `tests/test_merge.py` — VPS 版合并测试（模拟 CC/DD/Oracle 三份订阅 + 一台挂掉的源）
+- `tests/test_merge.py` — 合并测试（模拟 CC/DD/Oracle 三份订阅 + 一台挂掉的源）
 - `tests/test_v2.py` — v2.0 测试（前缀推导、重名、Unix socket、TCP 自动选口）
+- `tests/test_v3.py` — v3.0 测试（注册/错密码/坏链接/换域名/过期/注销/agent 拼链接）
 
 ## 测试结果（本地模拟，2026-12-05）
 
 - `python3 tests/test_merge.py`：**11/11 通过**。
-  模拟 CC 3 个节点、DD 3 个节点（含 1 个与 CC 完全相同的重复节点）、
-  Oracle 1 个节点、另 1 台源挂掉：合并后 6 个节点，名字都带了
-  `[CC]/[DD]/[Oracle]` 前缀，VMess 的 `ps` 也改了，挂掉的源只在状态页
-  报错、不影响合并，错 TOKEN 返回 404。
 - `python3 tests/test_v2.py`：**22/22 通过**。
-  前缀推导 12 例（域名 / 临时隧道 / IPv4 / IPv6 / 填错 URL / 显式 prefix
-  优先 / 脏前缀清洗）、重名 `dd` → `dd-2`、`dd-3`、TCP 口被占时跳出
-  s-ui 段到 49152+、Unix socket 文件存在且 `/status` 能通。
+- `python3 tests/test_v3.py`：**20/20 通过**。
+  注册有效源、错上报密码 403、坏链接 400、空订阅拒绝、同一 UUID
+  换域名原地更新不重复、未命名源自动得 `[0.1]` 前缀、注销、15 分钟
+  没上报自动掉线但状态页可见、agent 从假 install.env 拼出隧道域名
+  链接和 IPv6 直连链接。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
-  Worker 版合并 6 个节点（含 IP 推导 `[123.59]` 和隧道推导
-  `[age-unsigned]`）、`/status` 标出推导来源和挂掉的源、错 TOKEN 404、
-  首页不泄露源 URL、重名自动 `-2`。
-- **还没在真服务器 / 真 Cloudflare 上验证**，装到 DD 或部署到 Worker 后
-  需要实测一次：总链接能拉到 57 个节点（3 台 × 19 个协议，装满的话），
-  每台各挑一个节点测通。
+- **还没在真服务器上验证**，装到 DD、各台 agent 跑起来后需要实测一次：
+  总链接能拉到 57 个节点（3 台 × 19 个协议，装满的话），每台各挑
+  一个节点测通，CC 换一次临时隧道域名看 5 分钟内是不是自动更新了。

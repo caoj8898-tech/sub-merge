@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-"""sub-merge v2.0 — merge several sing-box v1.0.40 subscriptions into one.
+"""sub-merge v3.0 — merge several sing-box v1.0.40 subscriptions into one.
+
+v3.0 is registration-based (see README "v3.0 自动版"):
+  - No source URL is hand-written on the merger any more. Every
+    sing-box server runs agent/register.sh every 5 minutes; it reads
+    its own /etc/sing-box/install.env, builds its CURRENT subscription
+    URL (tunnel domain if Argo is on, else direct IP:port), and POSTs
+    it to POST /<REGISTER_TOKEN>/register. The merger verifies the
+    URL really serves nodes before accepting it.
+  - A tunnel-domain change, UUID change or reinstall is picked up
+    at the next report — no config edit on the merger, no client
+    re-sync. A server that stops reporting for 15 minutes drops out
+    of the merge automatically (shown as stale in /status).
+  - Manual sources still work (config "sources"): they never expire,
+    for servers that cannot run the agent (e.g. no SSH access).
+  - Installing the merger on ANY server: install.sh auto-generates
+    TOKEN + REGISTER_TOKEN and auto-registers the local server.
+
 
 Each 40版 server serves its admin subscription as base64 of a plain-text
 list, one node link per line:
@@ -52,7 +69,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v2.0 (2026.12.05)"
+VERSION = "v3.0 (2026.12.05)"
 DEFAULT_CONFIG = "config.json"
 DEFAULT_SOCKET = "/run/sub-merge/sub-merge.sock"
 
@@ -209,18 +226,172 @@ def rename_link(link, prefix):
     return link + "#" + urllib.parse.quote("[%s]" % prefix, safe="")
 
 
+def server_id_for_url(url):
+    """Stable identity for a source: the UUID in /<UUID>/sub.
+
+    The UUID does not change when the tunnel domain, IP or port
+    changes, so a re-register with a new domain updates the SAME
+    entry instead of creating a duplicate. URLs without a UUID
+    fall back to a hash of the URL.
+    """
+    try:
+        path = urllib.parse.urlparse(url).path.strip("/")
+        parts = [x for x in path.split("/") if x]
+        if len(parts) >= 2 and parts[-1] == "sub":
+            return "uuid:" + parts[-2]
+    except Exception:
+        pass
+    import hashlib
+    return "hash:" + hashlib.sha256(url.encode()).hexdigest()[:16]
+
+
+def valid_sub_url(url):
+    """True if url looks like a 40版 subscription URL."""
+    try:
+        u = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False
+    parts = [x for x in u.path.strip("/").split("/") if x]
+    return len(parts) >= 1 and parts[-1] == "sub"
+
+
 class Merger:
     def __init__(self, config):
         self.config = config
         self.cache_ttl = int(config.get("cache_ttl", 60))
         self.timeout = int(config.get("timeout", 8))
+        self.stale_seconds = int(config.get("stale_seconds", 900))
+        self.prune_after = int(config.get("prune_after_seconds", 86400))
+        self.registry_path = config.get(
+            "registry_file") or os.path.join(
+                os.path.dirname(os.path.abspath(
+                    config.get("_config_path", "config.json"))),
+                "registry.json")
         self.lock = threading.Lock()
         self.cached = None  # (fetched_at, merged_b64, merged_plain, stats)
-        self.resolved = resolve_prefixes(config.get("sources", []))
+        self.registry = self._load_registry()
+
+    # -- registry (auto-registered sources, persisted on disk) --
+    def _load_registry(self):
+        try:
+            with open(self.registry_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("sources"), list):
+                return {e["server_id"]: e for e in data["sources"]
+                        if isinstance(e, dict) and e.get("server_id")
+                        and e.get("url")}
+        except (FileNotFoundError, ValueError, OSError):
+            pass
+        return {}
+
+    def _save_registry(self):
+        try:
+            d = os.path.dirname(self.registry_path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            tmp = self.registry_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"sources": list(self.registry.values())},
+                          f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.registry_path)
+        except OSError as e:
+            print("WARNING: could not save registry %s: %s"
+                  % (self.registry_path, e), flush=True)
+
+    def _prune_registry(self, now):
+        dead = [sid for sid, e in self.registry.items()
+                if now - float(e.get("last_seen", 0)) > self.prune_after]
+        for sid in dead:
+            del self.registry[sid]
+        return bool(dead)
+
+    def register_source(self, data):
+        """Validate + upsert one auto-registered source. Returns entry.
+
+        Raises ValueError on a bad URL, RuntimeError when the URL
+        does not actually serve a subscription (checked live).
+        """
+        url = (data.get("url") or "").strip()
+        if not valid_sub_url(url):
+            raise ValueError("bad subscription URL: %r" % url[:120])
+        # Verify before accepting: a typo'd URL must never enter the merge.
+        links = self.fetch_source({"url": url})
+        now = time.time()
+        sid = server_id_for_url(url)
+        with self.lock:
+            old = self.registry.get(sid, {})
+            entry = {
+                "server_id": sid,
+                "url": url,
+                "name": (data.get("name") or old.get("name") or "").strip(),
+                "prefix": (data.get("prefix") or old.get("prefix") or "").strip(),
+                "hostname": (data.get("hostname") or old.get("hostname") or "").strip(),
+                "first_seen": old.get("first_seen", now),
+                "last_seen": now,
+                "last_count": len(links),
+            }
+            self.registry[sid] = entry
+            if self._prune_registry(now):
+                pass
+            self._save_registry()
+            self.cached = None
+        return entry
+
+    def unregister_source(self, data):
+        sid = (data.get("server_id") or "").strip()
+        if not sid and data.get("url"):
+            sid = server_id_for_url(data["url"])
+        if not sid:
+            raise ValueError("need server_id or url")
+        with self.lock:
+            removed = self.registry.pop(sid, None) is not None
+            if removed:
+                self._save_registry()
+                self.cached = None
+        return removed
+
+    def active_sources(self):
+        """Manual sources + fresh registered ones, prefix-resolved.
+
+        Returns (resolved_list, stale_list). Stale = registered but
+        silent for > stale_seconds: shown in /status, excluded
+        from the merge.
+        """
+        now = time.time()
+        manual = [{"url": s["url"], "name": s.get("name", ""),
+                   "prefix": s.get("prefix", ""), "source": "manual",
+                   "hostname": s.get("hostname", "")}
+                  for s in self.config.get("sources", [])
+                  if isinstance(s, dict) and s.get("url")]
+        fresh, stale = [], []
+        for e in sorted(self.registry.values(),
+                        key=lambda x: x.get("first_seen", 0)):
+            item = {"url": e["url"], "name": e.get("name", ""),
+                    "prefix": e.get("prefix", ""),
+                    "source": "registered",
+                    "hostname": e.get("hostname", ""),
+                    "server_id": e["server_id"],
+                    "last_seen": e.get("last_seen", 0),
+                    "last_count": e.get("last_count", 0)}
+            age = now - float(e.get("last_seen", 0))
+            item["last_seen_age"] = int(age)
+            if age <= self.stale_seconds:
+                fresh.append(item)
+            else:
+                stale.append(item)
+        resolved = resolve_prefixes(manual + fresh)
+        for entry in resolved:
+            entry["source"] = entry["src"].get("source", "manual")
+            entry["hostname"] = entry["src"].get("hostname", "")
+            entry["server_id"] = entry["src"].get("server_id", "")
+            entry["last_seen_age"] = entry["src"].get("last_seen_age")
+        return resolved, stale
 
     def fetch_source(self, src):
         url = src["url"]
-        req = urllib.request.Request(url, headers={"User-Agent": "sub-merge/2.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "sub-merge/3.0"})
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             if resp.status != 200:
                 raise RuntimeError("HTTP %s" % resp.status)
@@ -243,7 +414,8 @@ class Merger:
             stats = []
             all_links = []
             seen = set()
-            for entry in self.resolved:
+            resolved, stale = self.active_sources()
+            for entry in resolved:
                 src = entry["src"]
                 prefix = entry["prefix"]
                 name = entry["name"]
@@ -258,13 +430,30 @@ class Merger:
                         kept += 1
                     stats.append({"name": name, "prefix": prefix,
                                   "derived_from": entry["derived_from"],
+                                  "source": entry.get("source", "manual"),
+                                  "hostname": entry.get("hostname", ""),
+                                  "last_seen_age": entry.get("last_seen_age"),
                                   "ok": True, "count": len(links),
                                   "kept": kept, "error": ""})
                 except Exception as e:  # one dead source must not kill the merge
                     stats.append({"name": name, "prefix": prefix,
                                   "derived_from": entry["derived_from"],
+                                  "source": entry.get("source", "manual"),
+                                  "hostname": entry.get("hostname", ""),
+                                  "last_seen_age": entry.get("last_seen_age"),
                                   "ok": False, "count": 0, "kept": 0,
                                   "error": str(e)[:200]})
+            # Stale registered sources: not merged, but visible in /status
+            # so a silent server is noticed instead of silently vanishing.
+            for item in stale:
+                prefix, kind = derive_prefix(item, 0)
+                stats.append({"name": item.get("name") or prefix,
+                              "prefix": prefix, "derived_from": kind,
+                              "source": "registered", "hostname": item.get("hostname", ""),
+                              "last_seen_age": item.get("last_seen_age"),
+                              "ok": False, "count": 0, "kept": 0,
+                              "error": "stale: no report for %ds (agent down / tunnel changed?)"
+                                       % item.get("last_seen_age", 0)})
             plain = "\n".join(all_links) + ("\n" if all_links else "")
             b64 = base64.b64encode(plain.encode("utf-8")).decode("ascii")
             result = (b64, plain, stats)
@@ -272,17 +461,38 @@ class Merger:
             return result
 
 
+def _random_token(nbytes=24):
+    return base64.urlsafe_b64encode(
+        os.urandom(nbytes)).decode().rstrip("=").replace("-", "x").replace("_", "y")
+
+
 def load_config(path):
     with open(path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    if not cfg.get("token"):
-        raise SystemExit("config %s: token is empty — set a random token" % path)
-    if not cfg.get("sources"):
-        raise SystemExit("config %s: sources is empty — fill in the sub URLs" % path)
-    for i, src in enumerate(cfg["sources"]):
-        if "CHANGE-ME" in src.get("url", "") or not src.get("url", "").strip():
+    cfg["_config_path"] = os.path.abspath(path)
+    changed = False
+    for key in ("token", "register_token"):
+        if not cfg.get(key) or "CHANGE-ME" in str(cfg.get(key)):
+            cfg[key] = _random_token()
+            changed = True
+            print("Generated %s and saved it to %s — keep it safe, "
+                  "it is the merged link / register password."
+                  % (key, path), flush=True)
+    if changed:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({k: v for k, v in cfg.items()
+                       if not k.startswith("_")}, f, indent=2)
+        os.replace(tmp, path)
+    if cfg.get("token") == cfg.get("register_token"):
+        raise SystemExit("config %s: token and register_token must differ "
+                         "(one is public in the link, one is the agent secret)"
+                         % path)
+    for i, src in enumerate(cfg.get("sources") or []):
+        if not isinstance(src, dict) or "CHANGE-ME" in src.get("url", ""):
             raise SystemExit(
-                "config %s: source #%d still has a placeholder URL"
+                "config %s: manual source #%d still has a placeholder URL — "
+                "remove it (v3 auto-registers) or fill in a real URL"
                 % (path, i + 1))
     return cfg
 
@@ -366,7 +576,7 @@ def make_server(cfg, handler):
     raise SystemExit("could not bind any TCP port (last error: %s)" % last_err)
 
 
-def make_handler(merger, token):
+def make_handler(merger, token, register_token):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -389,6 +599,52 @@ def make_handler(merger, token):
 
         def do_HEAD(self):
             self._handle()
+
+        def do_POST(self):
+            self._handle_post()
+
+        def _handle_post(self):
+            path = urllib.parse.urlparse(self.path).path
+            parts = [p for p in path.split("/") if p]
+            if len(parts) != 2 or parts[0] != register_token \
+                    or parts[1] not in ("register", "unregister"):
+                self._send(403, "forbidden\n", "text/plain; charset=utf-8")
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 8192:
+                self._send(400, "bad request: empty or oversized body\n",
+                           "text/plain; charset=utf-8")
+                return
+            try:
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("body must be a JSON object")
+            except Exception as e:
+                self._send(400, "bad request: invalid JSON (%s)\n" % e,
+                           "text/plain; charset=utf-8")
+                return
+            try:
+                if parts[1] == "register":
+                    entry = merger.register_source(data)
+                    self._send(200, json.dumps(
+                        {"ok": True, "server_id": entry["server_id"],
+                         "url": entry["url"],
+                         "last_count": entry.get("last_count", 0)},
+                        ensure_ascii=False), "application/json; charset=utf-8")
+                else:
+                    removed = merger.unregister_source(data)
+                    self._send(200, json.dumps(
+                        {"ok": True, "removed": removed}, ensure_ascii=False),
+                        "application/json; charset=utf-8")
+            except ValueError as e:
+                self._send(400, "bad request: %s\n" % e,
+                           "text/plain; charset=utf-8")
+            except Exception as e:
+                self._send(400, "register failed: %s\n" % str(e)[:200],
+                           "text/plain; charset=utf-8")
 
         def _handle(self):
             path = urllib.parse.urlparse(self.path).path
@@ -443,12 +699,20 @@ def main():
         cfg["listen"] = args.listen
     merger = Merger(cfg)
     token = cfg["token"]
-    server, listen_desc = make_server(cfg, make_handler(merger, token))
+    server, listen_desc = make_server(
+        cfg, make_handler(merger, token, cfg["register_token"]))
     print("sub-merge %s listening on %s" % (VERSION, listen_desc), flush=True)
     print("merged subscription: %s/%s/sub" % (listen_desc, token), flush=True)
+    print("register endpoint: %s/%s/register (agent secret, never public)"
+          % (listen_desc, cfg["register_token"]), flush=True)
+    resolved, stale = merger.active_sources()
     print("sources: %s" % ", ".join(
-        "[%s] %s (%s)" % (e["prefix"], e["name"], e["derived_from"])
-        for e in merger.resolved), flush=True)
+        "[%s] %s (%s, %s)" % (e["prefix"], e["name"], e["derived_from"],
+                              e.get("source", "manual"))
+        for e in resolved) or "(none yet — agents register themselves)", flush=True)
+    if stale:
+        print("stale: %d registered source(s) silent > %ds"
+              % (len(stale), merger.stale_seconds), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

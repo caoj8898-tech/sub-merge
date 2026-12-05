@@ -81,7 +81,7 @@ def test_tcp_auto_pick():
         cfg = {"token": "t", "sources": [],
                "listen": "tcp:127.0.0.1:26200"}
         merger = sub_merge.Merger(cfg)
-        handler = sub_merge.make_handler(merger, "t")
+        handler = sub_merge.make_handler(merger, "t", "r")
         server, desc = sub_merge.make_server(cfg, handler)
         port = server.server_address[1]
         check("TCP busy port auto-picked another port", port != 26200, desc)
@@ -102,7 +102,7 @@ def test_tcp_auto_pick():
         cfg = {"token": "t", "sources": [],
                "listen": "tcp:127.0.0.1:25900"}
         merger = sub_merge.Merger(cfg)
-        handler = sub_merge.make_handler(merger, "t")
+        handler = sub_merge.make_handler(merger, "t", "r")
         server, desc = sub_merge.make_server(cfg, handler)
         port = server.server_address[1]
         check("reserved 25900 busy -> jumps out of s-ui range, not 25901",
@@ -121,7 +121,7 @@ def test_unix_socket():
     cfg = {"token": "test-token-12345678", "sources": [],
            "listen": "unix:%s" % sock}
     merger = sub_merge.Merger(cfg)
-    handler = sub_merge.make_handler(merger, "test-token-12345678")
+    handler = sub_merge.make_handler(merger, "test-token-12345678", "register-12345678")
     server, desc = sub_merge.make_server(cfg, handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
