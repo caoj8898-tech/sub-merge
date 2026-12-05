@@ -1,4 +1,4 @@
-# sub-merge v3.1 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.2 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -80,6 +80,10 @@ bash agent/install-agent.sh --merger-url https://dd.corg.cc.cd \
 agent 会立刻上报一次，之后每 5 分钟自动上报一次
 （`sub-merge-agent.timer`）。装完去看
 `https://<隧道域名>/<TOKEN>/status`，每台都 OK、节点数对了就行。
+
+不用自己拼上面这条命令：合并器安装输出的最后直接打印了一条完整
+的一键命令（下载地址、合并地址、上报密码都已填好），复制粘贴到
+CC / Oracle 上就能跑，只改末尾的 `--name`。
 
 **不用先在 `cj` 里开订阅。** 这台服务器的订阅如果是关着的
 （`WIZ_SUBSCRIBE=no`，比如 CC），agent 安装时会自动帮你开：
@@ -311,6 +315,11 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
   选择、`--include "1-2"` 选回两个、`--include all` 清空回全部）。
+- `python3 tests/test_install_merger.py`：**7/7 通过**（v3.2 新增：真的
+  跑一遍 `install.sh`，装完输出里有且只有一行 agent 安装命令，是
+  完整的一键命令——下载 + 合并地址 + 上报密码 + `--name CC` 都已填好，
+  还写了 Oracle 改 `--name Oracle` 的说明，输出里没有任何占位符，
+  服务确实被 restart 了；跑完恢复干净）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
 - **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回

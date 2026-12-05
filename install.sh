@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.0 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.2 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-echo "== sub-merge v3.0 install =="
+echo "== sub-merge v3.2 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.
@@ -162,12 +162,21 @@ if [ "$DO_REGISTER_SELF" = "1" ]; then
       || echo "Self-register failed — run agent/install-agent.sh manually with the register token above."
   else
     echo "No local sing-box install (/etc/sing-box/install.env) — skipping self-register."
-    echo "On each sing-box server, run: bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token <token above>"
+    echo "On each sing-box server, run: bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN"
   fi
 fi
 
 echo ""
-echo "Next: on EVERY sing-box server that should appear in the merged link, run:"
-echo "  bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN [--name <name>]"
+echo "== 在其他服务器上装 agent（复制下面这行，粘贴到 CC / Oracle 上就能跑）=="
+# v3.2 (2026-12-05, user request): print the agent install as a
+# COMPLETE one-liner — download + merger URL + register token
+# already filled in, nothing left to type or replace by hand.
+# The old form printed `bash agent/install-agent.sh ... [--name <name>]`,
+# which needed the folder uploaded first AND a placeholder filled in
+# (a placeholder was once pasted literally). The token here is the
+# agent secret: it is only ever printed in this terminal, never in
+# a client link, a web page or a public repo.
+echo "rm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC"
+echo "（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）"
 echo "Servers report every 5 minutes; a tunnel-domain change needs no edit here."
 echo "Check what is registered: curl -fsS $MERGER_HOST/${TOKEN}/status"
