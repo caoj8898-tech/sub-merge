@@ -76,7 +76,7 @@ json_escape() {
 }
 
 main() {
-  local url hostname payload code
+  local url hostname payload code merger_host domain sock local_merger
   [ -n "${MERGER_URL:-}" ] && [ -n "${REGISTER_TOKEN:-}" ] || {
     echo "sub-merge-agent: MERGER_URL / REGISTER_TOKEN not set in $AGENT_CONF" >&2
     exit 2
@@ -86,16 +86,44 @@ main() {
   payload="$(printf '{"url":"%s","name":"%s","prefix":"%s","hostname":"%s"}' \
     "$(json_escape "$url")" "$(json_escape "${NAME:-}")" \
     "$(json_escape "${PREFIX:-}")" "$(json_escape "$hostname")")"
+  # Same-host shortcut: if the merger lives on THIS server, talk to it
+  # over its Unix socket instead of going out to Cloudflare and back
+  # through the tunnel. DD proved the round-trip can fail: its agent
+  # got HTTP 000 (curl could not even connect) on every attempt for
+  # 45 minutes, while the same POST from outside worked fine — the
+  # socket cannot fail that way, and it works even while the tunnel
+  # is down. Detected by the merger URL naming this server's own
+  # tunnel domain (or SUB_MERGE_SOCK set explicitly, for tests).
+  merger_host="$(printf '%s' "$MERGER_URL" | sed -E 's|^https?://([^/:]+).*|\1|')"
+  domain="$(get_env WIZ_ARGO_DOMAIN)"
+  sock="${SUB_MERGE_SOCK:-/run/sub-merge/sub-merge.sock}"
+  local_merger=0
+  if [ -S "$sock" ]; then
+    if [ -n "${SUB_MERGE_SOCK:-}" ]; then
+      local_merger=1
+    elif [ -n "$merger_host" ] && [ -n "$domain" ] && [ "$merger_host" = "$domain" ]; then
+      local_merger=1
+    fi
+  fi
   # The merger verifies the URL serves nodes before accepting it;
   # a 400 here means the URL is wrong (tunnel down / subscribe off).
-  code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
-    --max-time 10 -X POST \
-    -H 'Content-Type: application/json' \
-    -d "$payload" \
-    "${MERGER_URL%/}/${REGISTER_TOKEN}/register" 2>/dev/null || echo 000)"
+  if [ "$local_merger" = "1" ]; then
+    echo "sub-merge-agent: merger is on this server, registering via its Unix socket"
+    code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
+      --max-time 10 --unix-socket "$sock" -X POST \
+      -H 'Content-Type: application/json' \
+      -d "$payload" \
+      "http://localhost/${REGISTER_TOKEN}/register" 2>/tmp/sub-merge-register.err || echo 000)"
+  else
+    code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
+      --max-time 10 -X POST \
+      -H 'Content-Type: application/json' \
+      -d "$payload" \
+      "${MERGER_URL%/}/${REGISTER_TOKEN}/register" 2>/tmp/sub-merge-register.err || echo 000)"
+  fi
   if [ "$code" = "200" ] && grep -q '"ok": *true' /tmp/sub-merge-register.out 2>/dev/null; then
     echo "sub-merge-agent: registered $url"
-    rm -f /tmp/sub-merge-register.out
+    rm -f /tmp/sub-merge-register.out /tmp/sub-merge-register.err
     return 0
   fi
   # HTTP 200 alone is NOT success: when the merger's nginx locations
@@ -104,6 +132,9 @@ main() {
   # old code called that "registered" and the server silently never
   # appeared in the merge. The merger always answers {"ok": true, ...}.
   echo "sub-merge-agent: register failed (HTTP $code): $(cat /tmp/sub-merge-register.out 2>/dev/null)" >&2
+  if [ -s /tmp/sub-merge-register.err ]; then
+    echo "sub-merge-agent: curl error: $(cat /tmp/sub-merge-register.err)" >&2
+  fi
   if grep -q "sing-box subscription server" /tmp/sub-merge-register.out 2>/dev/null; then
     echo "sub-merge-agent: the merger's nginx locations are missing on the merger host — re-run the merger install there (bash install.sh --nginx)." >&2
   fi

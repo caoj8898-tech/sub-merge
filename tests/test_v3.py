@@ -265,6 +265,64 @@ def main():
                       label, "ok" if want_ok else "fails"),
                   (out.returncode == 0) == want_ok, out.stdout + out.stderr)
         reg_srv.shutdown()
+
+        # 12. Same-host agent registers via the merger's Unix socket,
+        # even when the public merger URL is unreachable from here.
+        # (DD, 2026-12-05: curl to its own tunnel URL failed with
+        # HTTP 000 on every attempt for 45 min, while the same POST
+        # from outside worked — the socket path cannot fail that way.)
+        os.makedirs("/run/sub-merge", exist_ok=True)
+        sock_path = "/run/sub-merge/sub-merge.sock"
+        sock_cfg_path = os.path.join(tmp, "sock-config.json")
+        sock_reg_path = os.path.join(tmp, "sock-registry.json")
+        sock_cfg = {"listen": "unix:" + sock_path, "cache_ttl": 60,
+                    "timeout": 5, "token": "sock-token-12345678",
+                    "register_token": "sock-register-87654321",
+                    "registry_file": sock_reg_path, "stale_seconds": 900,
+                    "sources": []}
+        with open(sock_cfg_path, "w") as f:
+            json.dump(sock_cfg, f)
+        sock_proc = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "sub_merge.py"),
+             "--config", sock_cfg_path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            for _ in range(50):
+                if os.path.exists(sock_path):
+                    break
+                time.sleep(0.1)
+            with open(env_path, "w") as f:
+                f.write('WIZ_UUID=aaaaaaaa-1111-2222-3333-444444444444\n'
+                        'WIZ_SUBSCRIBE=yes\nWIZ_ARGO=no\n'
+                        'WIZ_SERVER_ADDR=127.0.0.1\nWIZ_NGINX_PORT=26301\n')
+            sock_conf_path = os.path.join(tmp, "agent-sock.conf")
+            with open(sock_conf_path, "w") as f:
+                f.write('MERGER_URL="https://dd.corg.cc.cd"\n'
+                        'REGISTER_TOKEN="sock-register-87654321"\n'
+                        'NAME="DD"\nPREFIX=""\n')
+            out = subprocess.run(["bash", os.path.join(ROOT, "agent/register.sh")],
+                                 capture_output=True, text=True,
+                                 env={**os.environ, "SB_INSTALL_ENV": env_path,
+                                      "AGENT_CONF": sock_conf_path,
+                                      "SUB_MERGE_SOCK": sock_path})
+            check("agent register via local Unix socket -> ok",
+                  out.returncode == 0 and "Unix socket" in out.stdout,
+                  out.stdout + out.stderr)
+            st = subprocess.run(["curl", "-fsS", "--unix-socket", sock_path,
+                                 "http://localhost/sock-token-12345678/status"],
+                                capture_output=True, text=True)
+            check("socket merger shows DD with 2 nodes",
+                  json.loads(st.stdout)["total"] == 2, st.stdout)
+        finally:
+            sock_proc.terminate()
+            try:
+                sock_proc.wait(timeout=5)
+            except Exception:
+                pass
+            try:
+                os.unlink(sock_path)
+            except OSError:
+                pass
     finally:
         proc.terminate()
         try:

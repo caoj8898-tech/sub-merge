@@ -176,6 +176,14 @@ write_nginx_conf）都调它——只要本机同时是合并服务，就在重�
 收到 `{"ok": true}` 才算注册成功，否则直接报错并提示重装合并服务。
 `install.sh` 装完还会走一遍公网 `/status` 验证，立刻发现路由丢了。
 
+第三个坑（同日 11:32 实测）：DD 的 agent 上报时 curl 连自己的
+隧道域名都连不上（HTTP 000），45 分钟一次都没报上，而同样的
+POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务就
+在本机（上报地址的域名 = 本机自己的隧道域名，且 Unix socket
+在）时，直接走 Unix socket 上报，不再绕一圈出 Cloudflare 再回来；
+失败时还会把 curl 的具体报错打出来（DNS / 超时 / SSL），不再只
+剩一个 000 让人猜。
+
 ## 总链接长什么样
 
 - VPS 版（DD + 固定隧道）：`https://dd.corg.cc.cd/<TOKEN>/sub`
@@ -253,20 +261,24 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `python3 tests/test_qr.py`：**16/16 通过**（zbar 真扫解码，合并链接
   58 字符、100 字符、临时隧道长域名、带 `#合并订阅` 的 95 字符链接都通过）。
 - `python3 tests/test_v2.py`：**22/22 通过**。
-- `python3 tests/test_v3.py`：**22/22 通过**。
+- `python3 tests/test_v3.py`：**24/24 通过**。
   注册有效源、错上报密码 403、坏链接 400、空订阅拒绝、同一 UUID
   换域名原地更新不重复、未命名源自动得 `[0.1]` 前缀、注销、15 分钟
   没上报自动掉线但状态页可见、agent 从假 install.env 拼出隧道域名
   链接和 IPv6 直连链接、agent 上报时 sing-box 文本冒充 200 必须失败、
-  真合并服务返回 `{"ok": true}` 才算注册成功。
+  真合并服务返回 `{"ok": true}` 才算注册成功、本机 agent 走 Unix
+  socket 上报（公网地址故意写错也照样成功）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
-- **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，但 11:22
+- **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回
   `sing-box subscription server`——DD 上跑 agent 同步时 sing-box
   重写了 nginx 配置，把合并服务的 location 删掉了。修好后（共用
   `nginx-apply.sh`，同步后自动补回 + 上报必须收到 `{"ok": true}`）
-  需要**在 DD 上重跑一遍一键安装**，再在 CC、Oracle
-  上装 agent，然后看 `/status`：先到 3（DD 的 3 个节点），再加 CC
-  和 Oracle 各自的节点数（每台实际拉到的节点数，以各台 `/sub/v2rayn`
-  为准），每台各挑一个节点测通，CC 换一次临时隧道域名看 5 分钟
-  内是不是自动更新了。
+  11:32 在 DD 上重跑 agent 安装，转发回来了：`/status` 中文页面
+  正常打开，二维码也出来了。但 DD 的 agent 上报又失败（HTTP 000，
+  连自己的隧道域名都连不上），`total` 还是 0。再修好后（本机走
+  Unix socket 上报）需要**在 DD 上重跑一遍 agent 一键安装**，
+  再在 CC、Oracle 上装 agent，然后看 `/status`：先到 3（DD 的
+  3 个节点），再加 CC 和 Oracle 各自的节点数（每台实际拉到的节点数，
+  以各台 `/sub/v2rayn` 为准），每台各挑一个节点测通，CC 换一次临时
+  隧道域名看 5 分钟内是不是自动更新了。
