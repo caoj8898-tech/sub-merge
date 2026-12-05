@@ -1,4 +1,4 @@
-# sub-merge v3.3 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.4 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -115,15 +115,43 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
 手动源永不过期。能装 agent 的服务器不用写在这里。
 
-## 管理菜单（v3.3）
+## 管理菜单（v3.4）
 
 在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
 `/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
 
-1. 换全部凭证 —— UUID、Trojan 密码、订阅密码一起换；换完自动重写全部节点\n   配置、重启 sing-box、重启合并服务、重新刷 nginx、重新上报，打印新总链接和二维码。\n   旧链接、旧节点全部失效，手机上删掉旧订阅，用新链接重新添加，刷新一次就行。
+1. 换全部凭证 —— 只换**本机**的 UUID、Trojan 密码、订阅密码；换完自动重写全部节点
+   配置、重启 sing-box、重启合并服务、重新刷 nginx、重新上报，打印新总链接和二维码。
+   旧链接、旧节点全部失效，手机上删掉旧订阅，用新链接重新添加，刷新一次就行。
+   注意：只换本机，CC、Oracle 的旧节点不受影响（它们的凭证在各自服务器上），
+   要三台一起换用选项 3。
 2. 查看合并状态 —— 每台源拉到几个节点、用的什么前缀，中文显示，
    和网页状态页一样（终端里不再是 JSON）。
+3. 一键换全部服务器凭证 —— 先换本机（选项 1 的全部内容），再让 CC、Oracle
+   在下次上报（5 分钟内）时自动轮换自己的凭证并重新上报，旧节点随之失效。
+   换完之后，所有服务器的旧节点和旧总链接全部失效。
+   CC、Oracle 的 agent 必须是 v3.4（重装一次 agent 就行），旧 agent 收不到
+   轮换指令，只会记一条警告，标记一直留着，重装后下次上报就轮换。
+4. 卸载合并服务 —— 删掉本机的合并服务（服务、`/opt/sub-merge`、
+   `/etc/sub-merge`、`sub` 快捷命令、nginx 里的合并转发）。agent 不动，
+   这台服务器还会继续向它指向的合并服务上报。
 0. 退出
+
+## 没有域名、只有 IP 的合并服务怎么访问
+
+合并服务没有隧道域名时，总链接走 nginx，地址里要带 nginx 的端口
+（默认 8080）：`http://<服务器IP>:8080/<TOKEN>/sub`。不带端口的
+`http://<IP>/<TOKEN>/sub` 打不开——nginx 不在 80 端口上。
+`WIZ_NGINX_PORT` 如果是 80，地址就不带端口（`http://<IP>/<TOKEN>/sub`）；
+改成别的端口（比如 8443），地址就跟那个端口走。
+
+如果 nginx 根本用不了（没有 nginx 配置，或者 8080 端口被别的程序占了、
+或者压根没在监听），安装时会自动改成**直连 TCP 模式**：合并服务直接
+监听一个空闲端口（从 18080 开始找），总链接变成
+`http://<服务器IP>:18080/<TOKEN>/sub`，不走 nginx。安装输出里会明确
+写一句“已自动改成直连 TCP 模式”。已经是 TCP 模式的机器重装也不会
+再切回 nginx；想切回去就改 `/etc/sub-merge/config.json` 里的
+`listen` 回 `unix:/run/sub-merge/sub-merge.sock` 再重装。
 
 ## 每台服务器可以只并一部分节点（v3.1）
 
@@ -287,9 +315,12 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 
 - `sub_merge.py` — VPS 版合并服务（v3.0 注册制）
 - `config.example.json` — 配置模板（`sources` 平时是空数组，手动源才填）
-- `install.sh` — 合并服务安装（自动生成两个密码，可选 nginx + 本机自注册）
+- `install.sh` — 合并服务安装（自动生成两个密码，可选 nginx + 本机自注册；`--uninstall` 卸载）
+- `merger-url.sh` — 总链接地址的统一推导（TCP 模式 / 隧道域名 / IP+nginx 端口），install.sh 和菜单共用
+- `uninstall.sh` — 合并服务卸载（菜单选项 4 和 `install.sh --uninstall` 共用；agent 不动）
 - `nginx-apply.sh` — 把合并服务的 nginx location 插进 sing-box 配置（`install.sh` 和 agent 同步后都会调它，防止 sing-box 重写配置时删掉）
 - `agent/register.sh` — agent 上报脚本（读本机 install.env 自动拼订阅链接）
+- `agent/rotate.sh` — agent 本地轮换凭证（合并服务回 `{"rotate": true}` 时由 register.sh 调用）
 - `agent/install-agent.sh` — agent 安装（写配置 + 装 systemd timer，每 5 分钟上报）
 - `agent/sub-merge-agent.service` / `agent/sub-merge-agent.timer` — agent 的 systemd 文件
 - `systemd/sub-merge.service` — 合并服务的 systemd 服务（Unix socket）
@@ -321,11 +352,12 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   按名字选节点只并选中的、不带选择字段重报不丢已存选择、
   `include: []` 清空回全部、已选名字没了在状态里标 missing、新节点
   不自动进、`--list-nodes` 列出编号名字、手动源 `include` 同样过滤。
-- `python3 tests/test_install_agent.py`：**20/20 通过**（旧配置里有坏的
+- `python3 tests/test_install_agent.py`：**21/21 通过**（旧配置里有坏的
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
-  选择、`--include "1-2"` 选回两个、`--include all` 清空回全部）。
-- `python3 tests/test_install_merger.py`：**14/14 通过**（真的
+  选择、`--include "1-2"` 选回两个、`--include all` 清空回全部；
+  v3.4 的 `agent/rotate.sh` 也装到位且可执行）。
+- `python3 tests/test_install_merger.py`：**21/21 通过**（真的
   跑一遍 `install.sh`，装完输出里有且只有一行 agent 安装命令，是
   完整的一键命令——下载 + 合并地址 + 上报密码 + `--name CC` 都已填好，
   还写了 Oracle 改 `--name Oracle` 的说明，输出里没有任何占位符，
@@ -333,9 +365,12 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   “请保存以下信息”一样，下面的说明是中文；标题行是粗体绿色；下面
   四行说明（给 CC 的注、5 分钟上报、查看已注册、管理菜单）也都是
   粗体绿色；菜单也装好了（`/opt/sub-merge/menu.sh` + `sub` 快捷命令），
-  安装输出最后提了一句管理菜单；装完本地检查显示的是中文状态，不
-  是 JSON）。
-- `python3 tests/test_menu.py`：**38/38 通过**（真的跑一遍
+  安装输出最后提了一句管理菜单（提到一键换全部服务器凭证和卸载）；
+  装完本地检查显示的是中文状态，不是 JSON；没有隧道域名时总链接带
+  nginx 端口（`http://IP:8080/...`）；nginx 端口被别的程序占了或没
+  有 nginx 配置时自动改成直连 TCP（`tcp:0.0.0.0:18080`，链接跟着变），
+  nginx 可用时走 Unix socket；`install.sh --uninstall` 卸载干净）。
+- `python3 tests/test_menu.py`：**44/44 通过**（真的跑一遍
   `menu.sh`，选 1 换全部凭证——UUID 和 Trojan 密码都换了新值、订阅
   密码也换了新的 32 位字母数字、上报密码没动、其他字段没丢、sing-box
   和合并服务都重启了、nginx 用新密码重新刷了、新总链接和终端二维码
@@ -345,7 +380,30 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   页状态页一样的几行：总数、台数、每台 `[前缀] 名字：几个节点，上次
   上报几秒前`，CC 那种只并一部分显示“已选 2 / 共 3 个节点”），不是
   JSON；`--format-status` 直接喂 JSON 也一样，喂错的会干净失败；输错
-  选项会重新问；没装合并服务时报错清楚；菜单三个选项都是粗体黄色）。
+  选项会重新问；没装合并服务时报错清楚；菜单五个选项（1、2、3、4、0）
+  都是粗体黄色；没有隧道域名时新总链接带 nginx 端口
+  （`http://IP:8080/...`）；选 3 一键换全部服务器凭证——本机换好、CC
+  和 Oracle 被标记轮换（DD 自己不在里面），选 n 取消什么都不换；
+  选 4 卸载合并服务在卸载测试里覆盖）。
+- `python3 tests/test_merger_url.py`：**8/8 通过**（总链接地址的统一
+  推导：TCP 模式优先、隧道域名次之、没有域名时 IP+nginx 端口
+  （默认 8080、80 省略、自定义端口照用）；引号包着的 install.env
+  值会去掉引号；没有地址时干净失败）。
+- `python3 tests/test_rotate.py`：**19/19 通过**（真的跑一台合并服务：
+  `--request-rotate-all` 把除本机外的所有源名字都标记轮换，被标记的
+  源同 UUID 再上报时回 `{"rotate": true}`、没标记的没有这个字段、换了
+  新 UUID 再上报后标记清除且不再回轮换、标记在合并服务重启后还在）。
+- `python3 tests/test_rotate_agent.py`：**16/16 通过**（agent 的
+  `rotate.sh`：UUID 和 Trojan 密码都换了新值、每个已装协议都用新 UUID
+  重写、sing-box 是 restart 不是 reload、订阅重新生成、换完重新上报、
+  旧新 UUID 都打印且密码明文不出现、安装脚本的 `main` 行被去掉、配置
+  检查失败和重启失败都中止且不再上报；`register.sh` 收到
+  `{"rotate": true}` 才调 `rotate.sh`，没有时不调，`rotate.sh` 缺失时
+  只警告不报错）。
+- `python3 tests/test_uninstall.py`：**14/14 通过**（`uninstall.sh`、
+  菜单选项 4、`install.sh --uninstall`：退出码 0 且先打印成功信息再
+  删自己、合并服务的文件和 nginx 转发都清干净、agent 的文件一个不动、
+  菜单选 n 取消什么都不删）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
 - **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回

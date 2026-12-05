@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.3 menu — management menu for the merger host.
+# sub-merge v3.4 menu — management menu for the merger host.
 # Installed to /opt/sub-merge/menu.sh by install.sh, with a `sub`
 # shortcut in /usr/local/bin. Run it ON the merger host (DD):
 #   sub
@@ -24,7 +24,21 @@
 #      its own rotation too — a UUID-only change left DD's Trojan
 #      node working (seen 2026-12-05). Customers (customers.env)
 #      are preserved; only the admin credentials change.
+#      NOTE: this only rotates THIS host. CC's and Oracle's old
+#      nodes survive it (their credentials live on their own
+#      servers) — use option 3 to rotate all of them together.
 #   2. 查看合并状态 — /status via the Unix socket.
+#   3. 一键换全部服务器凭证 (v3.4) — option 1 for this host, then
+#      flags every OTHER registered source (CC, Oracle) for rotation
+#      in the merger's registry; each agent sees {"rotate": true}
+#      on its next report (within ~5 minutes), rotates locally
+#      (agent/rotate.sh) and re-reports with a new UUID, which
+#      clears the flag. After that, every server's old nodes and
+#      the old link are dead. The other agents must be on v3.4
+#      (re-install the agent once) for the flag to take effect.
+#   4. 卸载合并服务 (v3.4) — removes the merger from this host
+#      (service, /opt/sub-merge, /etc/sub-merge, `sub` shortcut,
+#      the merger's nginx locations). The agent is NOT touched.
 #   0. 退出
 #
 # Env overrides (for tests): MENU_CONF, MENU_INSTALL_DIR, MENU_SOCK,
@@ -45,17 +59,14 @@ cfg_val() {
   python3 -c "import json; print(json.load(open('$CONF'))['$1'])" 2>/dev/null
 }
 
-# Where does the merged link live? Same derivation as install.sh:
-# the Argo tunnel domain if there is one, else the server IP.
+# Where does the merged link live? Shared derivation (v3.4):
+# merger-url.sh, installed by install.sh next to this menu.
+# Priority: config "listen" tcp:port -> http://<IP>:<port>;
+# tunnel domain -> https://<domain>; else http://<IP>:<nginx-port>
+# (default 8080, omitted only for 80). See merger-url.sh.
 merger_host() {
-  local domain ip
-  domain="$(grep -E '^WIZ_ARGO_DOMAIN=' "$INSTALL_ENV" 2>/dev/null | cut -d= -f2- || echo "")"
-  domain="${domain%\"}"; domain="${domain#\"}"
-  domain="${domain%\'}"; domain="${domain#\'}"
-  if [ -n "$domain" ]; then printf 'https://%s' "$domain"; return 0; fi
-  ip="$(grep -E '^WIZ_SERVER_ADDR=' "$INSTALL_ENV" 2>/dev/null | cut -d= -f2- || hostname -I 2>/dev/null | awk '{print $1}')"
-  ip="${ip%\"}"; ip="${ip#\"}"; ip="${ip%\'}"; ip="${ip#\'}"
-  printf 'http://%s' "$ip"
+  MERGER_URL_CONF="$CONF" MERGER_URL_INSTALL_ENV="$INSTALL_ENV" \
+    bash "$INSTALL_DIR/merger-url.sh" 2>/dev/null
 }
 
 # write_nginx_conf rewrites the whole sing-box nginx config and wipes
@@ -190,18 +201,94 @@ show_status() {
     || { echo "状态返回的不是 JSON，原始内容：$body"; return 1; }
 }
 
+# Option 3 (v3.4): rotate this host AND every other registered
+# server, in one menu action. This host goes through rotate_all
+# (new UUID + Trojan password + TOKEN, new link + QR). The others
+# are flagged in the merger's registry via --request-rotate-all:
+# each agent sees {"rotate": true} on its next report (within
+# ~5 minutes), rotates locally (agent/rotate.sh) and re-reports
+# with a new UUID, which clears its flag. The other agents must be
+# on v3.4 (re-install the agent once) for the flag to take effect;
+# an old agent without rotate.sh just logs a warning and the flag
+# stays set until it is upgraded.
+rotate_all_servers() {
+  local uuid flagged
+  [ -f "$CONF" ] || {
+    echo "没有找到 $CONF —— 这台机器还没装合并服务，先跑 install.sh。"
+    return 1
+  }
+  echo "一键换全部服务器凭证：先换本机（DD）的 UUID、Trojan 密码和订阅密码，"
+  echo "再让 CC、Oracle 在下次上报（5 分钟内）时自动轮换自己的凭证。"
+  echo "换完之后，所有服务器的旧节点和旧总链接全部失效。"
+  printf "确认吗？(y/N) "
+  read -r ans || return 1
+  case "$ans" in
+    y|Y) ;;
+    *) echo "已取消。"; return 0 ;;
+  esac
+  # Capture the UUID BEFORE rotate_all changes it: the registry
+  # still has this host under this UUID, so --request-rotate-all
+  # can resolve this host's NAME and exclude it. The NEW UUID is
+  # only in the registry once the re-register inside rotate_all
+  # lands — relying on it would flag this host again if that
+  # re-register was slow. (The old entry, same name, stays in the
+  # registry until pruned — excluding by name is what keeps DD
+  # from being flagged again.)
+  uuid="$(grep -E '^WIZ_UUID=' "$INSTALL_ENV" 2>/dev/null | cut -d= -f2- | tr -d "\"'")"
+  if [ -z "$uuid" ]; then
+    echo "读不到本机 UUID，CC、Oracle 没有被标记轮换。"
+    return 1
+  fi
+  rotate_all || return 1
+  printf '正在标记其他服务器轮换... '
+  if flagged="$(python3 "$INSTALL_DIR/sub_merge.py" --config "$CONF" --request-rotate-all "$uuid" 2>&1)"; then
+    echo "$flagged"
+  else
+    echo "失败 —— CC、Oracle 没有被标记，下次上报不会轮换。"
+    echo "$flagged"
+    return 1
+  fi
+  echo "本机已换好。CC、Oracle 会在下次上报（5 分钟内）时自动轮换凭证并重新上报，旧节点随之失效。"
+}
+
+# Option 4 (v3.4): uninstall the merger from this host. The shared
+# uninstall.sh does the work (and deletes itself along with
+# /opt/sub-merge, which contains this menu), so exec it: the menu
+# process becomes the uninstaller and never returns to the loop.
+uninstall_merger() {
+  local ans
+  echo "卸载本机合并服务：停止服务、删除 /opt/sub-merge、/etc/sub-merge、/usr/local/bin/sub，并清除 nginx 里的合并转发。"
+  echo "agent（如果装了）不受影响，仍会向它指向的合并服务上报。"
+  printf "确认卸载吗？(y/N) "
+  read -r ans || return 1
+  case "$ans" in
+    y|Y) ;;
+    *) echo "已取消。"; return 0 ;;
+  esac
+  if [ -x "$INSTALL_DIR/uninstall.sh" ]; then
+    exec bash "$INSTALL_DIR/uninstall.sh"
+  else
+    echo "没有找到 $INSTALL_DIR/uninstall.sh，卸载不了。"
+    return 1
+  fi
+}
+
 while true; do
   echo ""
   echo -e "\033[1;32m== sub-merge 管理菜单 ==\033[0m"
   echo -e "\033[1;33m1. 换全部凭证（旧节点、旧链接立即失效）\033[0m"
   echo -e "\033[1;33m2. 查看合并状态\033[0m"
+  echo -e "\033[1;33m3. 一键换全部服务器凭证\033[0m"
+  echo -e "\033[1;33m4. 卸载合并服务\033[0m"
   echo -e "\033[1;33m0. 退出\033[0m"
   printf "请选择："
   read -r choice || break
   case "$choice" in
     1) rotate_all ;;
     2) show_status ;;
+    3) rotate_all_servers ;;
+    4) uninstall_merger ;;
     0) break ;;
-    *) echo "没有这个选项，输 1、2 或 0。" ;;
+    *) echo "没有这个选项，输 1、2、3、4 或 0。" ;;
   esac
 done

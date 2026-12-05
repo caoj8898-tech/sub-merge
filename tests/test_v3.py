@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v3.1 tests: auto-registration, tunnel-change update, stale expiry,
+"""v3.4 tests: auto-registration, tunnel-change update, stale expiry,
 unregister, bad URL / wrong token rejection, manual+registered merge,
 per-server node selection (include), and agent build_sub_url from a
 fake install.env.

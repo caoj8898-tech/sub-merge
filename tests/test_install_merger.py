@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of install.sh's printed agent one-liner (v3.3).
+"""End-to-end test of install.sh's printed agent one-liner (v3.4).
 
 The merger install must print the agent install as a COMPLETE
 one-liner — download + merger URL + register token already filled
@@ -12,7 +12,10 @@ The test runs the real install.sh (fake systemctl, fake curl, no
 --nginx / --register-self) with a pre-seeded config carrying known
 tokens, then asserts the printed line is the full one-liner with
 those exact values and no placeholder survives anywhere in the
-output.
+output. Also covers the v3.4 IP+port URL form (no tunnel domain
+-> http://IP:8080, the nginx port) and the automatic TCP fallback
+(nginx unusable -> direct TCP on a free port from 18080), plus
+install.sh --uninstall.
 
 Writes to real system paths (/etc/sub-merge/, /opt/sub-merge/,
 /etc/systemd/system/sub-merge.service, /usr/local/bin/sub,
@@ -71,10 +74,65 @@ def main():
                     "exit 0\n" % tmp)
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\n"
-                    "echo '{\"version\":\"v3.3 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "echo '{\"version\":\"v3.4 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
                     "exit 0\n")
-        for name in ("systemctl", "curl"):
+        # Fake ss, mode-controlled by tmp/ss-mode: "nginx" reports
+        # nginx listening on 8080 (nginx usable); "other" reports
+        # another program on 8080 (nginx NOT usable); "none" reports
+        # nothing listening (nginx NOT usable). install.sh's
+        # nginx_usable() and pick_free_port() both read `ss -tlnp`
+        # / `ss -tln`, so one fake covers both; 18080 is free in
+        # every mode (it never appears in the output).
+        with open(os.path.join(fakebin, "ss"), "w") as f:
+            f.write("#!/bin/bash\n"
+                    "mode=\"$(cat %s/ss-mode 2>/dev/null || echo nginx)\"\n"
+                    "if [ \"$mode\" = \"nginx\" ]; then\n"
+                    "  echo 'LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"nginx\",pid=123,fd=6))'\n"
+                    "elif [ \"$mode\" = \"other\" ]; then\n"
+                    "  echo 'LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"python3\",pid=456,fd=6))'\n"
+                    "fi\n"
+                    "exit 0\n" % tmp)
+        for name in ("systemctl", "curl", "ss"):
             os.chmod(os.path.join(fakebin, name), 0o755)
+        with open(os.path.join(tmp, "ss-mode"), "w") as f:
+            f.write("nginx\n")
+
+        # Fake install.env (no tunnel domain, so the URL is the
+        # IP+port form) and fake nginx conf (exists, so nginx can
+        # be usable). WIZ_SERVER_ADDR pins the IP merger-url.sh
+        # uses, so the expected URLs are deterministic.
+        install_env = os.path.join(tmp, "install.env")
+        with open(install_env, "w") as f:
+            f.write("WIZ_SERVER_ADDR=203.0.113.59\n"
+                    "WIZ_NGINX_PORT=8080\n")
+        nginx_conf = os.path.join(tmp, "sing-box-sub.conf")
+        with open(nginx_conf, "w") as f:
+            f.write("server {\n    listen 8080 ssl;\n}\n")
+
+        def reset_config():
+            """Restore the pre-seeded config (unix listen, known tokens)."""
+            with open("/etc/sub-merge/config.json", "w") as f:
+                json.dump({"token": TOKEN, "register_token": REGISTER_TOKEN,
+                           "sources": [],
+                           "listen": "unix:/run/sub-merge/sub-merge.sock"}, f)
+
+        def read_config():
+            with open("/etc/sub-merge/config.json") as f:
+                return json.load(f)
+
+        def set_ss(mode):
+            with open(os.path.join(tmp, "ss-mode"), "w") as f:
+                f.write(mode + "\n")
+
+        def run_install(extra_env=None):
+            e = dict(os.environ, PATH=fakebin + ":" + os.environ["PATH"],
+                     INSTALL_ENV=install_env,
+                     INSTALL_NGINX_CONF=nginx_conf)
+            if extra_env:
+                e.update(extra_env)
+            return subprocess.run(["bash", "install.sh"], cwd=ROOT,
+                                  capture_output=True, text=True, env=e,
+                                  timeout=60)
 
         # --- pre-seeded config with known tokens (install.sh never
         # overwrites an existing /etc/sub-merge/config.json, so the
@@ -87,10 +145,7 @@ def main():
         with open("/etc/sub-merge/registry.json", "w") as f:
             json.dump({"sources": []}, f)
 
-        env = dict(os.environ, PATH=fakebin + ":" + os.environ["PATH"])
-        out = subprocess.run(["bash", "install.sh"], cwd=ROOT,
-                             capture_output=True, text=True, env=env,
-                             timeout=60)
+        out = run_install()
         text = out.stdout + out.stderr
         check("install.sh exits 0", out.returncode == 0, text[-2000:])
 
@@ -160,6 +215,75 @@ def main():
                   os.path.lexists("/usr/local/bin/sub-merge")))
         check("install output mentions the menu shortcut",
               "敲 sub " in text and "换全部凭证" in text, text[-2000:])
+        check("menu hint mentions one-click rotate-all and uninstall",
+              "一键换全部服务器凭证" in text and "卸载合并服务" in text,
+              text[-2000:])
+        # IP+port form (v3.4): no tunnel domain + nginx usable ->
+        # the merger URL is http://IP:8080 (the nginx port, not a
+        # bare http://IP that would fail on port 80).
+        check("no-domain merger URL carries the nginx port (http://IP:8080)",
+              ("--merger-url http://203.0.113.59:8080" in text
+               and "合并订阅链接： http://203.0.113.59:8080/%s/sub" % TOKEN in text
+               and "查看订阅状态： http://203.0.113.59:8080/%s/status" % TOKEN in text),
+              text[-2000:])
+        check("nginx usable -> config stays on the Unix socket (no TCP fallback)",
+              read_config().get("listen") == "unix:/run/sub-merge/sub-merge.sock"
+              and "直连 TCP 模式" not in text,
+              str(read_config()))
+
+        # --- TCP fallback (v3.4): nginx unusable -> direct TCP on
+        # a free port from 18080, config rewritten, URL follows.
+        # A. The nginx port is taken by a non-nginx program.
+        set_ss("other")
+        reset_config()
+        out = run_install()
+        text = out.stdout + out.stderr
+        check("TCP fallback: port taken by a non-nginx program -> TCP 18080",
+              out.returncode == 0
+              and read_config().get("listen") == "tcp:0.0.0.0:18080"
+              and "直连 TCP 模式" in text and "18080" in text
+              and "--merger-url http://203.0.113.59:18080" in text,
+              text[-2000:])
+        # B. No nginx conf at all.
+        set_ss("none")
+        reset_config()
+        out = run_install({"INSTALL_NGINX_CONF": os.path.join(tmp, "no-such.conf")})
+        text = out.stdout + out.stderr
+        check("TCP fallback: no nginx conf -> TCP 18080",
+              out.returncode == 0
+              and read_config().get("listen") == "tcp:0.0.0.0:18080"
+              and "没有 nginx 配置" in text
+              and "--merger-url http://203.0.113.59:18080" in text,
+              text[-2000:])
+        # C. nginx usable again -> back to the Unix socket path.
+        set_ss("nginx")
+        reset_config()
+        out = run_install()
+        text = out.stdout + out.stderr
+        check("nginx usable again -> Unix socket path, http://IP:8080",
+              out.returncode == 0
+              and read_config().get("listen") == "unix:/run/sub-merge/sub-merge.sock"
+              and "直连 TCP 模式" not in text
+              and "--merger-url http://203.0.113.59:8080" in text,
+              text[-2000:])
+
+        # --- install.sh --uninstall (v3.4): non-interactive, removes
+        # the merger; the agent is not installed here, so the check
+        # is the merger files are gone.
+        out = subprocess.run(["bash", "install.sh", "--uninstall"], cwd=ROOT,
+                             capture_output=True, text=True,
+                             env=dict(os.environ,
+                                      PATH=fakebin + ":" + os.environ["PATH"],
+                                      INSTALL_ENV=install_env,
+                                      INSTALL_NGINX_CONF=nginx_conf),
+                             timeout=60)
+        text = out.stdout + out.stderr
+        check("install.sh --uninstall exits 0 and removes the merger",
+              out.returncode == 0 and "合并服务已卸载" in text
+              and not os.path.exists("/etc/sub-merge")
+              and not os.path.exists("/opt/sub-merge")
+              and not os.path.lexists("/usr/local/bin/sub"),
+              text[-2000:])
     finally:
         shutil.rmtree("/etc/sub-merge", ignore_errors=True)
         shutil.rmtree("/opt/sub-merge", ignore_errors=True)

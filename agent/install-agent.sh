@@ -43,6 +43,11 @@ echo "== sub-merge agent v3.0 install =="
 mkdir -p /opt/sub-merge-agent
 cp "$DIR/register.sh" /opt/sub-merge-agent/register.sh
 chmod +x /opt/sub-merge-agent/register.sh
+# v3.4 one-click rotate all: the local rotation script, run by
+# register.sh when the merger answers {"rotate": true}. Idempotent
+# on re-run (same copy + chmod as register.sh).
+cp "$DIR/rotate.sh" /opt/sub-merge-agent/rotate.sh
+chmod +x /opt/sub-merge-agent/rotate.sh
 # Keep an existing NAME/PREFIX when re-running without them.
 # (CLI values win over the saved ones.)
 # BUGFIX (2026-12-05): sourcing the old conf below used to overwrite

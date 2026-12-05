@@ -70,7 +70,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.3 (2026.12.05)"
+VERSION = "v3.4 (2026.12.05)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
 # #profile-title show this as the subscription name when adding it.
@@ -703,20 +703,33 @@ class Merger:
                 "registry.json")
         self.lock = threading.Lock()
         self.cached = None  # (fetched_at, merged_b64, merged_plain, stats)
-        self.registry = self._load_registry()
+        self.registry, self.rotate_pending = self._load_registry()
 
     # -- registry (auto-registered sources, persisted on disk) --
     def _load_registry(self):
+        """Return (sources_dict, rotate_pending_set).
+
+        The registry file is {"sources": [...], "rotate_pending": [...]}.
+        rotate_pending (v3.4) is the set of source NAMES flagged for a
+        credential rotation by menu option 3 (one-click rotate all):
+        an agent whose name is flagged gets {"rotate": true} in its
+        next register response, rotates locally, and re-reports with
+        a new UUID — which clears the flag (see register_source).
+        Old files without rotate_pending load as an empty set.
+        """
         try:
             with open(self.registry_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(data.get("sources"), list):
-                return {e["server_id"]: e for e in data["sources"]
-                        if isinstance(e, dict) and e.get("server_id")
-                        and e.get("url")}
+                sources = {e["server_id"]: e for e in data["sources"]
+                           if isinstance(e, dict) and e.get("server_id")
+                           and e.get("url")}
+                pending = data.get("rotate_pending") or []
+                return sources, {str(x) for x in pending
+                                 if isinstance(x, str) and x}
         except (FileNotFoundError, ValueError, OSError):
             pass
-        return {}
+        return {}, set()
 
     def _save_registry(self):
         try:
@@ -725,12 +738,69 @@ class Merger:
                 os.makedirs(d, exist_ok=True)
             tmp = self.registry_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"sources": list(self.registry.values())},
+                json.dump({"sources": list(self.registry.values()),
+                           "rotate_pending": sorted(self.rotate_pending)},
                           f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.registry_path)
         except OSError as e:
             print("WARNING: could not save registry %s: %s"
                   % (self.registry_path, e), flush=True)
+
+    def _rotate_name(self, entry):
+        """The key rotate_pending uses for one registry entry: its
+        name, or its server_id when it has no name (so a nameless
+        source can still be flagged and cleared consistently)."""
+        name = (entry.get("name") or "").strip()
+        return name or entry.get("server_id", "")
+
+    def _reload_rotate_pending(self):
+        """Refresh rotate_pending from the registry file.
+
+        --request-rotate-all runs as a separate process and writes
+        the flags to the file; the long-running merger holds
+        rotate_pending in memory, so it must re-read the file before
+        deciding whether a reporting source was flagged — otherwise
+        it would never see flags written after it started (and its
+        next save would wipe them). Called at the start of
+        register_source (under the lock). A missing/unreadable file
+        leaves the in-memory set alone.
+        """
+        try:
+            with open(self.registry_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            pending = data.get("rotate_pending") or []
+            self.rotate_pending = {str(x) for x in pending
+                                   if isinstance(x, str) and x}
+        except (FileNotFoundError, ValueError, OSError):
+            pass
+
+    def request_rotate_all(self, local_uuid):
+        """Flag every registered source except the local one (DD) for
+        a credential rotation. local_uuid is this host's WIZ_UUID;
+        the local source is the entry whose server_id is
+        "uuid:<local_uuid>". Its NAME is excluded (not just its
+        server_id): after DD rotates, its old entry (same name,
+        old UUID) is still in the registry until pruned, and flagging
+        that name would make DD rotate again on its next report.
+        Returns the sorted list of flagged names."""
+        local_sid = "uuid:" + (local_uuid or "").strip()
+        local_name = ""
+        local_entry = self.registry.get(local_sid)
+        if local_entry is not None:
+            local_name = self._rotate_name(local_entry)
+        flagged = []
+        with self.lock:
+            for e in self.registry.values():
+                name = self._rotate_name(e)
+                if not name:
+                    continue
+                if local_name and name == local_name:
+                    continue
+                if name not in self.rotate_pending:
+                    self.rotate_pending.add(name)
+                flagged.append(name)
+            self._save_registry()
+        return sorted(set(flagged))
 
     def _prune_registry(self, now):
         dead = [sid for sid, e in self.registry.items()
@@ -740,7 +810,18 @@ class Merger:
         return bool(dead)
 
     def register_source(self, data):
-        """Validate + upsert one auto-registered source. Returns entry.
+        """Validate + upsert one auto-registered source.
+
+        Returns (entry, rotate_requested). rotate_requested (v3.4) is
+        True when this source's name is in rotate_pending and it has
+        NOT just rotated: the agent must rotate locally and
+        re-report. The flag for a name is cleared only when a report
+        arrives for that name with a DIFFERENT UUID than the one
+        previously registered under it — that is the proof the agent
+        rotated (its server_id is the UUID in its subscription URL,
+        so a rotation changes it). A re-report with the SAME UUID
+        leaves the flag set (the agent has not rotated yet) and is
+        answered rotate:true again.
 
         Raises ValueError on a bad URL, RuntimeError when the URL
         does not actually serve a subscription (checked live).
@@ -753,7 +834,24 @@ class Merger:
         now = time.time()
         sid = server_id_for_url(url)
         with self.lock:
+            # Pick up flags written by --request-rotate-all (a
+            # separate process) since this server started.
+            self._reload_rotate_pending()
             old = self.registry.get(sid, {})
+            eff_name = (data.get("name") or old.get("name") or "").strip() or sid
+            # Was this name previously registered under a different
+            # UUID? If so, the agent rotated and this re-report is
+            # the proof: clear the flag (do not ask it to rotate
+            # again). Otherwise, if the name is flagged, ask for a
+            # rotation. A same-UUID re-report keeps the flag.
+            prev_sids = {e["server_id"] for e in self.registry.values()
+                         if self._rotate_name(e) == eff_name}
+            rotate_requested = False
+            if prev_sids and sid not in prev_sids \
+                    and eff_name in self.rotate_pending:
+                self.rotate_pending.discard(eff_name)
+            elif eff_name in self.rotate_pending:
+                rotate_requested = True
             entry = {
                 "server_id": sid,
                 "url": url,
@@ -784,7 +882,7 @@ class Merger:
                 pass
             self._save_registry()
             self.cached = None
-        return entry
+        return entry, rotate_requested
 
     def unregister_source(self, data):
         sid = (data.get("server_id") or "").strip()
@@ -1147,12 +1245,21 @@ def make_handler(merger, token, register_token):
                 return
             try:
                 if parts[1] == "register":
-                    entry = merger.register_source(data)
-                    self._send(200, json.dumps(
-                        {"ok": True, "server_id": entry["server_id"],
-                         "url": entry["url"],
-                         "last_count": entry.get("last_count", 0)},
-                        ensure_ascii=False), "application/json; charset=utf-8")
+                    entry, rotate_requested = merger.register_source(data)
+                    resp = {"ok": True, "server_id": entry["server_id"],
+                            "url": entry["url"],
+                            "last_count": entry.get("last_count", 0)}
+                    if rotate_requested:
+                        # v3.4 one-click rotate all: this source was
+                        # flagged by menu option 3. Its agent rotates
+                        # locally (agent/rotate.sh) and re-reports
+                        # with a new UUID, which clears the flag.
+                        # The key is ABSENT when not flagged, so an
+                        # old agent (which ignores unknown keys)
+                        # behaves exactly as before.
+                        resp["rotate"] = True
+                    self._send(200, json.dumps(resp, ensure_ascii=False),
+                               "application/json; charset=utf-8")
                 else:
                     removed = merger.unregister_source(data)
                     self._send(200, json.dumps(
@@ -1309,7 +1416,18 @@ def main():
                     help="print this subscription's node names, numbered, and exit (used by install-agent.sh to let the user pick nodes)")
     ap.add_argument("--format-status", action="store_true",
                     help="read a /status JSON dict from stdin and print it as Chinese terminal text, then exit (used by menu.sh and install.sh so the terminal shows Chinese like the web page)")
+    ap.add_argument("--request-rotate-all", default=None, metavar="LOCAL_UUID",
+                    help="flag every registered source except the one with this UUID (this host) for a credential rotation, then exit (used by menu.sh option 3, one-click rotate all servers)")
     args = ap.parse_args()
+    if args.request_rotate_all is not None:
+        cfg = load_config(args.config)
+        merger = Merger(cfg)
+        flagged = merger.request_rotate_all(args.request_rotate_all)
+        if flagged:
+            print("rotate requested for: %s" % ", ".join(flagged))
+        else:
+            print("rotate requested for: (none — no other registered sources)")
+        return 0
     if args.qr_text is not None:
         out = qr_text(args.qr_text)
         if not out:

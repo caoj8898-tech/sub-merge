@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of menu.sh (v3.3 management menu).
+"""End-to-end test of menu.sh (v3.4 management menu).
 
 The menu runs on the merger host: 1 rotates ALL credentials at
 once — THIS host's sing-box node credential UUID + Trojan password
@@ -7,7 +7,10 @@ once — THIS host's sing-box node credential UUID + Trojan password
 regenerated) AND the merged link's TOKEN (config rewritten, merger
 restarted, nginx re-applied, agent re-registered) — then prints
 the NEW merged link and the same terminal QR install.sh prints;
-2 shows /status via the Unix socket, 0 exits.
+2 shows /status via the Unix socket; 3 rotates this host AND flags
+every other registered source (CC, Oracle) for rotation, so they
+auto-rotate on their next report (within ~5 minutes); 4 uninstalls
+the merger from this host (agent untouched); 0 exits.
 
 The test runs the real menu.sh with a fake systemctl, fake curl,
 a fake nginx-apply.sh, a fake sing-box installer (the function
@@ -37,7 +40,7 @@ TOKEN_RE = r"[A-Za-z0-9]{32}"
 # CC 3 nodes with 2 selected, Oracle 4/4) — the menu's status view
 # and --format-status must render it as Chinese, like the web page.
 CANNED_STATUS = {
-    "version": "v3.3 (2026.12.05)", "total": 9,
+    "version": "v3.4 (2026.12.05)", "total": 9,
     "sources": [
         {"name": "DD", "prefix": "DD", "derived_from": "prefix",
          "source": "registered", "hostname": "dedirock-923281648",
@@ -82,12 +85,18 @@ def main():
         for name in ("systemctl", "curl"):
             os.chmod(os.path.join(fakebin, name), 0o755)
 
-        # Fake install dir: the REAL sub_merge.py (QR encoder) plus a
+        # Fake install dir: the REAL sub_merge.py (QR encoder) and
+        # the REAL merger-url.sh (the menu's merger_host() calls it),
+        # plus the REAL uninstall.sh (menu option 4 execs it), and a
         # fake nginx-apply.sh that just logs its arguments.
         fake_install = os.path.join(tmp, "install")
         os.makedirs(fake_install)
         shutil.copy(os.path.join(ROOT, "sub_merge.py"),
                     os.path.join(fake_install, "sub_merge.py"))
+        shutil.copy(os.path.join(ROOT, "merger-url.sh"),
+                    os.path.join(fake_install, "merger-url.sh"))
+        shutil.copy(os.path.join(ROOT, "uninstall.sh"),
+                    os.path.join(fake_install, "uninstall.sh"))
         with open(os.path.join(fake_install, "nginx-apply.sh"), "w") as f:
             f.write("#!/bin/bash\necho \"$@\" >> %s/nginx.log\n"
                     "exit 0\n" % tmp)
@@ -408,13 +417,99 @@ main "$@"
         text = out.stdout + out.stderr
         check("invalid choice rejected, menu survives",
               "没有这个选项" in text and out.returncode == 0, text[-2000:])
-        check("menu option lines are bold yellow, option 1 is 换全部凭证",
+        check("menu option lines are bold yellow, options 1-4 and 0 present",
               all(any(ln.startswith("\x1b[1;33m") and ln.endswith("\x1b[0m")
                       and frag in ln for ln in text.splitlines())
-                  for frag in ("1. 换全部凭证", "2. 查看合并状态", "0. 退出")),
+                  for frag in ("1. 换全部凭证", "2. 查看合并状态",
+                               "3. 一键换全部服务器凭证", "4. 卸载合并服务",
+                               "0. 退出")),
               text[-2000:])
         check("old option labels gone (no 换UUID / 换订阅密码 option)",
               "1. 换UUID" not in text and "1. 换订阅密码" not in text,
+              text[-2000:])
+
+        # --- 7. IP-only merger: no tunnel domain -> the new link
+        # carries the nginx port (http://IP:8080/...).
+        # Rewrite env_path (the fake installer sources this same
+        # file) with no WIZ_ARGO_DOMAIN and WIZ_NGINX_PORT=8080,
+        # then run option 1 and check the printed link.
+        with open(env_path, "w") as f:
+            f.write("WIZ_UUID='%s'\n"
+                    "TROJAN_PASSWORD=<redacted>\n"
+                    "WIZ_NODE_NAME='<J>'\n"
+                    "WIZ_SUBSCRIBE='yes'\n"
+                    "WIZ_SERVER_ADDR=203.0.113.59\n"
+                    "WIZ_NGINX_PORT=8080\n" % OLD_UUID)
+        seed_config()
+        out = run_menu("1\n0\n")
+        text = out.stdout + out.stderr
+        ip_token = cfg_token()
+        check("IP-only merger: new link carries the nginx port (http://IP:8080)",
+              out.returncode == 0
+              and ("新总链接：http://203.0.113.59:8080/%s/sub" % ip_token) in text
+              and "test.example.com" not in text,
+              text[-2000:])
+
+        # --- 8/9. option 3 (one-click rotate all). Seed a registry
+        # with DD (this host, under the env's UUID), CC and Oracle.
+        def seed_registry():
+            with open(os.path.join(tmp, "registry.json"), "w") as f:
+                json.dump({"sources": [
+                    {"server_id": "uuid:%s" % OLD_UUID, "name": "DD",
+                     "uuid": OLD_UUID, "url": "https://dd.example.com/sub",
+                     "last_seen": 0, "total_nodes": 3},
+                    {"server_id": "uuid:bbbbbbbb-1111-2222-3333-444444444444",
+                     "name": "CC",
+                     "uuid": "bbbbbbbb-1111-2222-3333-444444444444",
+                     "url": "https://cc.example.com/sub",
+                     "last_seen": 0, "total_nodes": 3},
+                    {"server_id": "uuid:cccccccc-1111-2222-3333-444444444444",
+                     "name": "Oracle",
+                     "uuid": "cccccccc-1111-2222-3333-444444444444",
+                     "url": "https://oracle.example.com/sub",
+                     "last_seen": 0, "total_nodes": 4}],
+                    "rotate_pending": []}, f)
+
+        def read_registry():
+            with open(os.path.join(tmp, "registry.json")) as f:
+                return json.load(f)
+
+        # --- 8. option 3 with "n": cancels, rotates nothing,
+        # flags nothing.
+        seed_env()
+        seed_config()
+        seed_registry()
+        out = run_menu("3\nn\n0\n")
+        text = out.stdout + out.stderr
+        check("option 3 with 'n' cancels and rotates nothing",
+              out.returncode == 0 and "已取消" in text
+              and env_uuid() == OLD_UUID and cfg_token() == OLD_TOKEN,
+              text[-2000:])
+        check("option 3 with 'n' flags nothing",
+              read_registry().get("rotate_pending") == [],
+              str(read_registry()))
+
+        # --- 9. option 3 with "y": rotates this host (UUID +
+        # Trojan + TOKEN) and flags CC + Oracle (not DD).
+        seed_env()
+        seed_config()
+        seed_registry()
+        out = run_menu("3\ny\n0\n")
+        text = out.stdout + out.stderr
+        check("option 3 rotates this host's UUID + Trojan + TOKEN",
+              out.returncode == 0
+              and re.fullmatch(UUID_RE, env_uuid()) is not None
+              and env_uuid() != OLD_UUID
+              and re.fullmatch(TOKEN_RE, cfg_token() or "") is not None
+              and cfg_token() != OLD_TOKEN,
+              text[-2000:])
+        reg = read_registry()
+        check("option 3 flags CC + Oracle, not DD",
+              sorted(reg.get("rotate_pending") or []) == ["CC", "Oracle"],
+              str(reg))
+        check("option 3 prints the flagged names and the 5-minute note",
+              "rotate requested for: CC, Oracle" in text
+              and "本机已换好" in text and "5 分钟内" in text,
               text[-2000:])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -203,6 +203,10 @@ def main():
             out = install(["--include", "1"])
             check("install with --include 1 exits 0",
                   out.returncode == 0, out.stdout + out.stderr)
+            check("rotate.sh installed (v3.4) and executable",
+                  os.path.isfile("/opt/sub-merge-agent/rotate.sh")
+                  and os.access("/opt/sub-merge-agent/rotate.sh", os.X_OK),
+                  "rotate.sh: %s" % os.path.exists("/opt/sub-merge-agent/rotate.sh"))
             check("include file holds only the picked name",
                   open(include_path).read() == "node1\n",
                   open(include_path).read() if os.path.exists(include_path) else "(missing)")

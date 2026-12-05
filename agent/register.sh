@@ -18,6 +18,10 @@ set -u
 SB_INSTALL_ENV="${SB_INSTALL_ENV:-/etc/sing-box/install.env}"
 AGENT_CONF="${AGENT_CONF:-/etc/sub-merge-agent.conf}"
 AGENT_INCLUDE_FILE="${AGENT_INCLUDE_FILE:-/etc/sub-merge-agent.include}"
+# Rotate script (v3.4): register.sh runs it when the merger answers
+# a report with {"rotate": true} (menu option 3 flagged this server).
+# Same directory as register.sh; ROTATE_SH overrides it for tests.
+ROTATE_SH="${ROTATE_SH:-$(cd "$(dirname "$0")" && pwd)/rotate.sh}"
 # Optional env overrides (install-agent.sh writes them into the conf file,
 # but a one-off run can also pass them directly):
 MERGER_URL="${MERGER_URL:-}"
@@ -198,6 +202,25 @@ main() {
     echo "sub-merge-agent: registered $url"
     if [ -f "$AGENT_INCLUDE_FILE" ] && [ -s "$AGENT_INCLUDE_FILE" ]; then
       echo "sub-merge-agent: 只并入已选的 $(grep -c . "$AGENT_INCLUDE_FILE") 个节点（其余节点不进合并订阅）"
+    fi
+    # v3.4 one-click rotate all: the merger flagged this server for
+    # a credential rotation (menu option 3 on the merger host).
+    # Parse the response with python3 (robust JSON, not a grep):
+    # only an explicit "rotate": true triggers it. rotate.sh
+    # rotates locally and re-registers at its end, which clears the
+    # flag on the merger (same name, new UUID). An old agent without
+    # rotate.sh just logs a warning — the flag stays set, so the
+    # rotation still happens once the agent is re-installed (v3.4).
+    if python3 -c "import json,sys; sys.exit(0 if json.load(open('/tmp/sub-merge-register.out')).get('rotate') is True else 1)" 2>/dev/null; then
+      rm -f /tmp/sub-merge-register.out /tmp/sub-merge-register.err
+      echo "sub-merge-agent: 合并服务要求轮换凭证，正在轮换..."
+      if [ -x "$ROTATE_SH" ]; then
+        bash "$ROTATE_SH"
+        return $?
+      else
+        echo "sub-merge-agent: WARNING: 找不到 $ROTATE_SH，轮换不了。重装 agent（v3.4）后再上报会自动轮换。"
+        return 0
+      fi
     fi
     rm -f /tmp/sub-merge-register.out /tmp/sub-merge-register.err
     return 0

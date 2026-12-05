@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.3 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.4 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -14,6 +14,10 @@
 #   bash install.sh --nginx --register-self [--name CC]
 #                              (also install the agent on THIS server so it
 #                               reports its own subscription URL)
+#   bash install.sh --uninstall
+#                              (removes the merger from this host; the agent
+#                               is NOT touched. The flag itself is the
+#                               confirmation — no prompt.)
 # After install, run `sub` on this host for the management menu
 # (rotate the subscription token, check status).
 # Existing /etc/sub-merge/config.json is NEVER overwritten on re-install.
@@ -24,23 +28,43 @@
 # Port safety (v2.0+): the service listens on a Unix socket by default
 # (/run/sub-merge/sub-merge.sock), NOT a TCP port, so it cannot take a
 # node port and no node can take its port.
+# v3.4: when there is no tunnel domain, the merged link is served by
+# nginx on WIZ_NGINX_PORT (default 8080), so the printed URL carries
+# that port (http://<IP>:8080/<TOKEN>/sub — plain http://<IP> would
+# fail, nginx is not on port 80). If nginx cannot serve it (no server
+# block, or the port is taken by another program, or it is not
+# listening at all), install.sh automatically switches the merger to
+# direct TCP on a verified-free port from 18080 and prints that URL
+# instead. See merger-url.sh for the URL rules.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="/opt/sub-merge"
 CONF_DIR="/etc/sub-merge"
+# Env overrides (for tests): INSTALL_ENV, INSTALL_NGINX_CONF.
+INSTALL_ENV="${INSTALL_ENV:-/etc/sing-box/install.env}"
+INSTALL_NGINX_CONF="${INSTALL_NGINX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
 DO_NGINX=0
 DO_REGISTER_SELF=0
+DO_UNINSTALL=0
 SELF_NAME=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --nginx) DO_NGINX=1; shift ;;
     --register-self) DO_REGISTER_SELF=1; shift ;;
     --name) SELF_NAME="${2:-}"; shift 2 ;;
+    --uninstall) DO_UNINSTALL=1; shift ;;
     *) echo "unknown arg: $1"; exit 1 ;;
   esac
 done
 
-echo "== sub-merge v3.3 install =="
+# --uninstall: remove the merger from this host (shared uninstall.sh,
+# the same one menu option 4 runs). The flag itself is the
+# confirmation — no prompt. The agent is NOT touched.
+if [ "$DO_UNINSTALL" = "1" ]; then
+  exec bash "$DIR/uninstall.sh"
+fi
+
+echo "== sub-merge v3.4 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.
@@ -57,6 +81,12 @@ cp "$DIR/nginx-apply.sh" "$INSTALL_DIR/nginx-apply.sh"
 chmod +x "$INSTALL_DIR/nginx-apply.sh"
 cp "$DIR/menu.sh" "$INSTALL_DIR/menu.sh"
 chmod +x "$INSTALL_DIR/menu.sh"
+# v3.4: the shared merger-URL derivation (install.sh + menu.sh) and
+# the shared uninstaller (menu option 4 + install.sh --uninstall).
+cp "$DIR/merger-url.sh" "$INSTALL_DIR/merger-url.sh"
+chmod +x "$INSTALL_DIR/merger-url.sh"
+cp "$DIR/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
+chmod +x "$INSTALL_DIR/uninstall.sh"
 # `sub` shortcut: type it on the merger host to open the menu
 # (rotate the subscription token, check status). Re-link on every
 # install so a stale link is repaired, not left dangling. The old
@@ -76,12 +106,12 @@ chmod 600 "$CONF_DIR/registry.json" 2>/dev/null || true
 cp "$DIR/systemd/sub-merge.service" /etc/systemd/system/sub-merge.service
 systemctl daemon-reload
 systemctl enable sub-merge.service
-# restart (not just enable --now): a re-install must actually reload the
-# NEW sub_merge.py — enable --now on an already-running service is a
-# no-op and the old code keeps serving, so /status stays English/old.
-systemctl restart sub-merge.service
-sleep 1
-systemctl status sub-merge.service --no-pager -l | head -n 20
+# The restart is deferred until after the TCP-fallback decision
+# below: a re-install must actually reload the NEW sub_merge.py
+# (enable --now on an already-running service is a no-op and the old
+# code keeps serving), and the fallback may rewrite the config's
+# listen mode, which also needs a restart to take effect — one
+# restart covers both.
 
 TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['token'])")"
 REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['register_token'])")"
@@ -89,13 +119,98 @@ REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/confi
 # install.env stores values quoted, e.g. WIZ_ARGO_DOMAIN='sub.example.com' —
 # strip the surrounding quotes or the printed URLs (and self-register)
 # end up as https://'sub.example.com'/... which no browser/client accepts.
-TUNNEL_DOMAIN="$(grep -E '^WIZ_ARGO_DOMAIN=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || echo "")"
-TUNNEL_DOMAIN="${TUNNEL_DOMAIN%\"}"; TUNNEL_DOMAIN="${TUNNEL_DOMAIN#\"}"
-TUNNEL_DOMAIN="${TUNNEL_DOMAIN%\'}"; TUNNEL_DOMAIN="${TUNNEL_DOMAIN#\'}"
-SERVER_IP="$(grep -E '^WIZ_SERVER_ADDR=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || hostname -I 2>/dev/null | awk '{print $1}')"
-SERVER_IP="${SERVER_IP%\"}"; SERVER_IP="${SERVER_IP#\"}"
-SERVER_IP="${SERVER_IP%\'}"; SERVER_IP="${SERVER_IP#\'}"
-if [ -n "$TUNNEL_DOMAIN" ]; then MERGER_HOST="https://$TUNNEL_DOMAIN"; else MERGER_HOST="http://$SERVER_IP"; fi
+_env_val() {
+  local v
+  v="$(grep -E "^$1=" "$INSTALL_ENV" 2>/dev/null | tail -n 1 | cut -d= -f2-)"
+  v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+  printf '%s' "$v"
+}
+TUNNEL_DOMAIN="$(_env_val WIZ_ARGO_DOMAIN)"
+NGINX_PORT="$(_env_val WIZ_NGINX_PORT)"
+[ -n "$NGINX_PORT" ] || NGINX_PORT="8080"
+LISTEN_MODE="$(python3 -c "import json; c=json.load(open('$CONF_DIR/config.json')); print((c.get('listen') or 'unix:/run/sub-merge/sub-merge.sock'))" 2>/dev/null)"
+
+# v3.4 automatic TCP fallback: with no tunnel domain, the merger is
+# served by nginx on WIZ_NGINX_PORT — but only if nginx can actually
+# serve it. Usable = the sing-box nginx server block exists AND the
+# nginx port is listening AND owned by nginx (ss -tlnp; if ss is
+# absent, a python connect test — conf exists + port listening =
+# assume nginx, best effort). If nginx is NOT usable, the merger
+# switches to direct TCP on a verified-free port (from 18080) so the
+# printed URL can actually connect, instead of a dead http://<IP>
+# that assumes nginx on a port nothing is listening on.
+nginx_usable() {
+  [ -f "$INSTALL_NGINX_CONF" ] || return 1
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp 2>/dev/null | grep -E ":${NGINX_PORT}[[:space:]]" | grep -q "nginx" || return 1
+    return 0
+  fi
+  python3 -c "import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1', $NGINX_PORT)); s.close()" 2>/dev/null || return 1
+  return 0
+}
+
+# Pick a free TCP port starting from 18080 (verified free with ss,
+# or a python bind test when ss is absent).
+pick_free_port() {
+  local port=18080
+  while [ "$port" -le 18999 ]; do
+    if command -v ss >/dev/null 2>&1; then
+      if ! ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
+        echo "$port"; return 0
+      fi
+    else
+      if python3 -c "import socket; s=socket.socket(); s.bind(('0.0.0.0', $port)); s.close()" 2>/dev/null; then
+        echo "$port"; return 0
+      fi
+    fi
+    port=$((port + 1))
+  done
+  return 1
+}
+
+TCP_FALLBACK=0
+TCP_FALLBACK_REASON=""
+case "$LISTEN_MODE" in
+  tcp:*) ;; # already TCP: the merger does not need nginx at all
+  *)
+    if [ -z "$TUNNEL_DOMAIN" ] && ! nginx_usable; then
+      if [ ! -f "$INSTALL_NGINX_CONF" ]; then
+        TCP_FALLBACK_REASON="没有 nginx 配置 $INSTALL_NGINX_CONF"
+      else
+        TCP_FALLBACK_REASON="nginx 端口 $NGINX_PORT 不可用（被其他程序占用，或没在监听）"
+      fi
+      TCP_PORT="$(pick_free_port)" || { echo "ERROR: 找不到空闲 TCP 端口（18080-18999 都被占了）。"; exit 1; }
+      # Write the TCP listen into the config, preserving every other
+      # key (tokens, sources, registry_file, ...).
+      python3 -c "import json; p='$CONF_DIR/config.json'; c=json.load(open(p)); c['listen']='tcp:0.0.0.0:$TCP_PORT'; json.dump(c, open(p,'w'), indent=2)"
+      TCP_FALLBACK=1
+    fi
+    ;;
+esac
+
+# Effective listen mode after the fallback decision above.
+if [ "$TCP_FALLBACK" = "1" ]; then IS_TCP=1; else case "$LISTEN_MODE" in tcp:*) IS_TCP=1 ;; *) IS_TCP=0 ;; esac; fi
+
+# restart (not just enable --now): a re-install must actually reload the
+# NEW sub_merge.py — enable --now on an already-running service is a
+# no-op and the old code keeps serving, so /status stays English/old.
+systemctl restart sub-merge.service
+sleep 1
+systemctl status sub-merge.service --no-pager -l | head -n 20
+
+# The merged link's host: shared derivation (merger-url.sh, v3.4).
+# TCP listen -> http://<IP>:<port>; tunnel domain -> https://<domain>;
+# else http://<IP>:<nginx-port> (default 8080, omitted only for 80).
+MERGER_HOST="$(MERGER_URL_CONF="$CONF_DIR/config.json" MERGER_URL_INSTALL_ENV="$INSTALL_ENV" bash "$INSTALL_DIR/merger-url.sh" 2>/dev/null)" || MERGER_HOST=""
+if [ -z "$MERGER_HOST" ]; then
+  echo "ERROR: 算不出合并服务的访问地址（没有隧道域名，也没有服务器 IP）。"
+  exit 1
+fi
+if [ "$TCP_FALLBACK" = "1" ]; then
+  echo ""
+  echo -e "\033[1;33m注意：$TCP_FALLBACK_REASON，合并服务已自动改成直连 TCP 模式，监听 0.0.0.0:$TCP_PORT，不走 nginx。\033[0m"
+  echo -e "\033[1;33m总链接：$MERGER_HOST/$TOKEN/sub\033[0m"
+fi
 echo ""
 echo -e "\033[1;33m================ 请保存以下信息 ================\033[0m"
 echo -e "\033[1;33m合并订阅链接： $MERGER_HOST/$TOKEN/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85\033[0m"
@@ -112,15 +227,39 @@ echo -e "\033[1;33m============================================\033[0m"
 echo -e "\033[1;33m扫码添加订阅（备注名：合并订阅）：\033[0m"
 python3 "$DIR/sub_merge.py" --qr-text "$MERGER_HOST/$TOKEN/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" || echo "（二维码生成失败，用上面的链接添加）"
 echo ""
-echo "Local check (via Unix socket):"
-if _status_json="$(curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}/status" 2>/dev/null)"; then
-  printf '%s' "$_status_json" | python3 "$DIR/sub_merge.py" --format-status \
-    || echo "socket check failed — see systemctl status sub-merge above"
+if [ "$IS_TCP" = "1" ]; then
+  # TCP mode: no Unix socket exists, so check the merger over its
+  # own TCP URL instead. If this fails, the merger may have ended
+  # up on a different port than MERGER_HOST (its own auto-pick is
+  # the safety net) — the startup log names the port it took.
+  echo "Local check (via direct TCP $MERGER_HOST):"
+  if _status_json="$(curl -fsS --max-time 10 "$MERGER_HOST/$TOKEN/status" 2>/dev/null)"; then
+    printf '%s' "$_status_json" | python3 "$DIR/sub_merge.py" --format-status \
+      || echo "TCP check failed — see systemctl status sub-merge above"
+  else
+    echo "TCP check failed — the merger may be on a different port than $MERGER_HOST. Check: systemctl status sub-merge"
+  fi
 else
-  echo "socket check failed — see systemctl status sub-merge above"
+  echo "Local check (via Unix socket):"
+  if _status_json="$(curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}/status" 2>/dev/null)"; then
+    printf '%s' "$_status_json" | python3 "$DIR/sub_merge.py" --format-status \
+      || echo "socket check failed — see systemctl status sub-merge above"
+  else
+    echo "socket check failed — see systemctl status sub-merge above"
+  fi
 fi
 
 if [ "$DO_NGINX" = "1" ]; then
+  if [ "$IS_TCP" = "1" ]; then
+    # TCP mode: the merger is served directly on its own port, not
+    # through nginx — inserting the socket locations would only
+    # create dead (502) paths, so skip them. The local TCP check
+    # above already verified the merger answers on $MERGER_HOST.
+    echo ""
+    echo "== nginx proxy: skipped (merger is on direct TCP, not nginx) =="
+    echo "Merged subscription (direct TCP): $MERGER_HOST/${TOKEN}/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85"
+    echo "Test it: curl -fsS $MERGER_HOST/${TOKEN}/status"
+  else
   echo ""
   echo "== nginx proxy (through this server's Argo tunnel) =="
   # BUGFIX (2026-12-05): a bare `location` in its own conf.d file is
@@ -166,6 +305,7 @@ if [ "$DO_NGINX" = "1" ]; then
   fi
   echo "Merged subscription (via tunnel): $MERGER_HOST/${TOKEN}/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85"
   echo "Test it: curl -fsS $MERGER_HOST/${TOKEN}/status"
+  fi
 fi
 
 if [ "$DO_REGISTER_SELF" = "1" ]; then
@@ -200,4 +340,4 @@ echo -e "\033[1;33mrm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/c
 echo -e "\033[1;32m（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）\033[0m"
 echo -e "\033[1;32m各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。\033[0m"
 echo -e "\033[1;32m查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status\033[0m"
-echo -e "\033[1;32m管理菜单：在合并服务这台机器上敲 sub 就能换全部凭证、看合并状态。\033[0m"
+echo -e "\033[1;32m管理菜单：在合并服务这台机器上敲 sub 就能换全部凭证、一键换全部服务器凭证、看合并状态、卸载合并服务。\033[0m"
