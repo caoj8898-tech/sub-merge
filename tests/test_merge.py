@@ -188,6 +188,9 @@ def main():
         checks.append(("status HTML shows QR and 合并订阅",
                        status == 200 and "<svg" in body.decode()
                        and "合并订阅" in body.decode(), body[:200]))
+        checks.append(("status merged link carries #合并订阅 fragment",
+                       "#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85" in body.decode(),
+                       body[:200]))
         # Code pages: a browser opening /sub or /sub.txt gets an HTML
         # page with a 240px QR (double the status page's 120px);
         # clients (no text/html in Accept) still get the raw subscription.

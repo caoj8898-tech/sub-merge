@@ -169,14 +169,23 @@ location 再重插，不会重复。
 ### 备注名自动显示“合并订阅”
 
 总订阅加进客户端后，备注名默认就是“合并订阅”，不用手动改名，
-靠三层（按客户端优先级，先有的先生效）：
+靠四层（按客户端优先级，先有的先生效）：
 
-1. 响应头 `Profile-Title: base64:5ZCI5bm26K6i6ZiF`
+1. 订阅链接本身的 `#` 片段：
+   `https://dd.corg.cc.cd/<TOKEN>/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85`
+   （`%E5%90%88...` 就是“合并订阅”的 URL 编码）。v2rayNG、NekoBox、
+   SagerNet 这类**不读响应头**的客户端，认的就是链接 `#` 后面这
+   段；`#` 后面的内容发请求时自动去掉，服务器收不到，不影响拉取。
+   状态页、二维码页、安装时打印的链接都带这段。
+2. 响应头 `Profile-Title: base64:5ZCI5bm26K6i6ZiF`
    （Hiddify / Clash / Marzban 等认这个头）；
-2. 响应头 `Content-Disposition: attachment; filename*=UTF-8''%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85.txt`
+3. 响应头 `Content-Disposition: attachment; filename*=UTF-8''%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85.txt`
    （认 `filename*` 的客户端用它）；
-3. 订阅内容第一行 `#profile-title: base64:5ZCI5bm26K6i6ZiF`
+4. 订阅内容第一行 `#profile-title: base64:5ZCI5bm26K6i6ZiF`
    （解开 base64 后第一行就是它，认内容里这行的客户端用它）。
+
+2026-12-05 实测：只做第 2–4 层不够——v2rayNG 这类客户端不读
+响应头，备注名出不来；加上第 1 层的 `#` 片段后才真正自动命名。
 
 注意：已经加进客户端的旧订阅不会自动改名——客户端只在**新添加**
 时读这些名字，刷新时保留你已有的名字。想看到“合并订阅”，把旧的

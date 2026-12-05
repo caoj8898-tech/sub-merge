@@ -86,7 +86,9 @@ SERVER_IP="${SERVER_IP%\'}"; SERVER_IP="${SERVER_IP#\'}"
 if [ -n "$TUNNEL_DOMAIN" ]; then MERGER_HOST="https://$TUNNEL_DOMAIN"; else MERGER_HOST="http://$SERVER_IP"; fi
 echo ""
 echo -e "\033[1;33m================ 请保存以下信息 ================\033[0m"
-echo -e "\033[1;33m合并订阅链接： $MERGER_HOST/$TOKEN/sub\033[0m"
+echo -e "\033[1;33m合并订阅链接： $MERGER_HOST/$TOKEN/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85\033[0m"
+# ^ '#...' 是订阅备注名（合并订阅）的 URL 编码：客户端用它当订阅名，
+# 浏览器/客户端发请求时自动去掉它，服务器收不到，不影响拉取。
 echo -e "\033[1;33m查看订阅状态： $MERGER_HOST/$TOKEN/status\033[0m"
 echo -e "\033[1;33m注册密钥（仅供服务器注册用，不要放进客户端）： $REGISTER_TOKEN\033[0m"
 echo -e "\033[1;33m注册接口地址： $MERGER_HOST/$REGISTER_TOKEN/register\033[0m"
@@ -170,7 +172,7 @@ PYEOF
       exit 1
     fi
   fi
-  echo "Merged subscription (via tunnel): $MERGER_HOST/${TOKEN}/sub"
+  echo "Merged subscription (via tunnel): $MERGER_HOST/${TOKEN}/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85"
   echo "Test it: curl -fsS $MERGER_HOST/${TOKEN}/status"
 fi
 

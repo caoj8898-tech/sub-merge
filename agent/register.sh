@@ -46,7 +46,9 @@ build_sub_url() {
   uuid="$(get_env WIZ_UUID)"
   [ -n "$uuid" ] || { echo "sub-merge-agent: WIZ_UUID empty in $SB_INSTALL_ENV" >&2; return 1; }
   [ "$(get_env WIZ_SUBSCRIBE)" = "no" ] && {
-    echo "sub-merge-agent: subscription is off (WIZ_SUBSCRIBE=no)" >&2; return 1; }
+    echo "sub-merge-agent: subscription is off (WIZ_SUBSCRIBE=no) — this server has no subscription to report." >&2
+    echo "sub-merge-agent: fix on this server: run 'cj', menu 6 修改配置, choose 开启订阅, then re-run the agent install." >&2
+    return 1; }
   argo="$(get_env WIZ_ARGO)"
   domain="$(get_env WIZ_ARGO_DOMAIN)"
   if [ -n "$domain" ] && { [ "$argo" = "try" ] || [ "$argo" = "token" ]; }; then

@@ -59,6 +59,12 @@ systemctl daemon-reload
 systemctl enable --now sub-merge-agent.timer
 echo ""
 echo "Local subscription URL this server will report:"
+if _sub="$(grep -E '^WIZ_SUBSCRIBE=' /etc/sing-box/install.env 2>/dev/null | tail -n 1 | cut -d= -f2-)"; _sub="${_sub%\"}"; _sub="${_sub#\"}"; _sub="${_sub%\'}"; _sub="${_sub#\'}"; [ "$_sub" = "no" ]; then
+  echo "ERROR: this server's subscription is OFF (WIZ_SUBSCRIBE=no) — there is nothing to merge."
+  echo "Fix on this server first: run 'cj', menu 6 修改配置, choose 开启订阅,"
+  echo "then run this agent install again."
+  exit 1
+fi
 SB_INSTALL_ENV=/etc/sing-box/install.env bash /opt/sub-merge-agent/register.sh build-url
 echo ""
 echo "Registering now..."

@@ -75,6 +75,15 @@ PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
 # #profile-title show this as the subscription name when adding it.
 PROFILE_TITLE_B64 = "5ZCI5bm26K6i6ZiF"
+# URL fragment with the same name, percent-encoded. The fragment is
+# never sent to the server (browsers / clients strip it before the
+# request), but clients that do NOT read the Profile-Title header —
+# v2rayNG, NekoBox, SagerNet and most others — use the text after '#'
+# in the subscription URL as the subscription's name. That is the
+# mechanism that actually names the subscription in those clients;
+# the header and the #profile-title line below cover Hiddify / Clash
+# style clients that do read them.
+PROFILE_TITLE_FRAG = "%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85"  # 合并订阅
 # Response headers for /<TOKEN>/sub and /<TOKEN>/sub.txt.
 # Profile-Title is the first-priority name in Hiddify / Clash /
 # Marzban-style clients; Content-Disposition filename is the
@@ -929,8 +938,12 @@ def make_handler(merger, token, register_token):
             host = (self.headers.get("Host") or "localhost").strip()
             bare = host.split(":")[0]
             # Tunnel / domain hosts are https; localhost / plain IPs are http.
+            # The '#...' fragment names the subscription in clients that
+            # do not read the Profile-Title header (v2rayNG etc.); it is
+            # stripped before the request, so the server never sees it.
             scheme = "https" if ("." in bare and not bare[0].isdigit()) else "http"
-            return "%s://%s/%s/sub" % (scheme, host, token)
+            return "%s://%s/%s/sub#%s" % (scheme, host, token,
+                                          PROFILE_TITLE_FRAG)
 
         def do_GET(self):
             self._handle()
