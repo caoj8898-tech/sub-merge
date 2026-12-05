@@ -50,7 +50,9 @@ build_sub_url() {
   argo="$(get_env WIZ_ARGO)"
   domain="$(get_env WIZ_ARGO_DOMAIN)"
   if [ -n "$domain" ] && { [ "$argo" = "try" ] || [ "$argo" = "token" ]; }; then
-    printf 'https://%s/%s/sub' "$domain" "$uuid"
+    # Explicit /sub/v2rayn (not bare /sub): bare /sub is also a merger
+    # path on the merger host, and sing-box serves v2rayn at /sub/v2rayn.
+    printf 'https://%s/%s/sub/v2rayn' "$domain" "$uuid"
     return 0
   fi
   server="$(get_env WIZ_SERVER_ADDR)"
@@ -60,7 +62,7 @@ build_sub_url() {
   case "$server" in
     *:* ) server="[$server]" ;;  # IPv6 literal needs brackets in a URL
   esac
-  printf 'http://%s:%s/%s/sub' "$server" "$port" "$uuid"
+  printf 'http://%s:%s/%s/sub/v2rayn' "$server" "$port" "$uuid"
 }
 
 json_escape() {

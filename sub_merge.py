@@ -20,9 +20,9 @@ v3.0 is registration-based (see README "v3.0 自动版"):
 
 Each 40版 server serves its admin subscription as base64 of a plain-text
 list, one node link per line:
-    http(s)://<host>:<port>/<UUID>/sub
-e.g. https://dd.corg.cc.cd/<UUID>/sub  (via the fixed Argo tunnel)
-or   http://<server-IP>:8080/<UUID>/sub (direct)
+    http(s)://<host>:<port>/<UUID>/sub/v2rayn
+e.g. https://dd.corg.cc.cd/<UUID>/sub/v2rayn  (via the fixed Argo tunnel)
+or   http://<server-IP>:8080/<UUID>/sub/v2rayn (direct)
 
 This service fetches those source subscriptions live on every request
 (cached 60s), renames every node with its server prefix so identically
@@ -71,6 +71,21 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "v3.0 (2026.12.05)"
+PROFILE_TITLE = "合并订阅"
+# base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
+# #profile-title show this as the subscription name when adding it.
+PROFILE_TITLE_B64 = "5ZCI5bm26K6i6ZiF"
+# Response headers for /<TOKEN>/sub and /<TOKEN>/sub.txt.
+# Profile-Title is the first-priority name in Hiddify / Clash /
+# Marzban-style clients; Content-Disposition filename is the
+# fallback. Both are ASCII-only (base64 / percent-encoded) so the
+# HTTP header itself never carries raw non-ASCII bytes.
+_PROFILE_HEADERS = [
+    ("Profile-Title", "base64:" + PROFILE_TITLE_B64),
+    ("Content-Disposition",
+     'attachment; filename="sub.txt"; '
+     "filename*=UTF-8''%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85.txt"),
+]
 DEFAULT_CONFIG = "config.json"
 DEFAULT_SOCKET = "/run/sub-merge/sub-merge.sock"
 
@@ -190,6 +205,313 @@ def decode_sub_body(body):
     return [ln.strip() for ln in raw.splitlines() if ln.strip()]
 
 
+# ---------------------------------------------------------------------------
+# QR code (pure stdlib, ECC level L, byte mode, versions 1-6).
+# No external library: the merged link is ~60 chars, which fits in
+# version 4-L, and version 6-L holds up to ~130 chars. Longer text
+# returns None and the page simply shows the link without a QR code.
+# The SVG is rendered by the browser/phone camera directly.
+# ---------------------------------------------------------------------------
+_QR_TOTAL = [None, 26, 44, 70, 100, 134, 172]
+_QR_ECC_LEN = [None, 7, 10, 15, 20, 26, 18]
+_QR_BLOCKS = [None, 1, 1, 1, 1, 1, 2]
+_QR_ALIGN = [None, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34]]
+
+
+def _qr_gf_tables():
+    exp = [0] * 512
+    log = [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i] = x
+        log[x] = i
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11D
+    for i in range(255, 512):
+        exp[i] = exp[i - 255]
+    return exp, log
+
+
+_QR_EXP, _QR_LOG = _qr_gf_tables()
+
+
+def _qr_gf_mul(a, b):
+    if a == 0 or b == 0:
+        return 0
+    return _QR_EXP[_QR_LOG[a] + _QR_LOG[b]]
+
+
+def _qr_rs_divisor(degree):
+    # Generator polynomial prod_{i=0}^{degree-1} (x + alpha^i), alpha = 2,
+    # coefficients in descending order; first coefficient is 1.
+    poly = [1]
+    root = 1
+    for _ in range(degree):
+        new = [0] * (len(poly) + 1)
+        for i, coeff in enumerate(poly):
+            new[i] ^= coeff
+            new[i + 1] ^= _qr_gf_mul(coeff, root)
+        poly = new
+        root = _qr_gf_mul(root, 2)
+    return poly
+
+
+def _qr_rs_remainder(data, divisor):
+    # Polynomial long division: data + degree zero bytes, divided by
+    # the generator polynomial; returns the last `degree` bytes.
+    degree = len(divisor) - 1
+    rem = list(data) + [0] * degree
+    for i in range(len(data)):
+        coef = rem[i]
+        if coef:
+            for j in range(len(divisor)):
+                rem[i + j] ^= _qr_gf_mul(divisor[j], coef)
+    return rem[len(data):]
+
+
+def _qr_format_bits(mask):
+    # ECC level L = 01, plus 3 mask bits; BCH with generator 0x537,
+    # masked with 0x5412. Returns 15 bits, MSB first.
+    data = (0b01 << 3) | mask
+    rem = data
+    for _ in range(10):
+        rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+    return ((data << 10) | rem) ^ 0x5412
+
+
+def _qr_masked(r, c, mask):
+    if mask == 0:
+        return (r + c) % 2 == 0
+    if mask == 1:
+        return r % 2 == 0
+    if mask == 2:
+        return c % 3 == 0
+    if mask == 3:
+        return (r + c) % 3 == 0
+    if mask == 4:
+        return (r // 2 + c // 3) % 2 == 0
+    if mask == 5:
+        return (r * c) % 2 + (r * c) % 3 == 0
+    if mask == 6:
+        return ((r * c) % 2 + (r * c) % 3) % 2 == 0
+    return ((r + c) % 2 + (r * c) % 3) % 2 == 0
+
+
+def _qr_penalty(matrix):
+    size = len(matrix)
+    score = 0
+    # N1: runs of 5+ same colour in rows/columns.
+    for is_row in (True, False):
+        for i in range(size):
+            run = 1
+            prev = matrix[i][0] if is_row else matrix[0][i]
+            for j in range(1, size):
+                cur = matrix[i][j] if is_row else matrix[j][i]
+                if cur == prev:
+                    run += 1
+                else:
+                    if run >= 5:
+                        score += 3 + (run - 5)
+                    run, prev = 1, cur
+            if run >= 5:
+                score += 3 + (run - 5)
+    # N2: 2x2 blocks of one colour.
+    for r in range(size - 1):
+        for c in range(size - 1):
+            v = matrix[r][c]
+            if v == matrix[r][c + 1] == matrix[r + 1][c] == matrix[r + 1][c + 1]:
+                score += 3
+    # N3: finder-like patterns 10111010000 / 00001011101.
+    pat1 = [True, False, True, True, True, False, True, False, False, False, False]
+    pat2 = [False, False, False, False, True, False, True, True, True, False, True]
+    for is_row in (True, False):
+        for i in range(size):
+            line = [matrix[i][j] if is_row else matrix[j][i] for j in range(size)]
+            for j in range(size - 10):
+                if line[j:j + 11] == pat1 or line[j:j + 11] == pat2:
+                    score += 40
+    # N4: dark-module proportion.
+    dark = sum(sum(row) for row in matrix)
+    total = size * size
+    k = int(abs(dark * 20 - total * 10) / total) if total else 0
+    score += k * 10
+    return score
+
+
+def qr_modules(text):
+    """Encode `text` (UTF-8) as a QR matrix (list of lists of bool).
+
+    Returns None if the text is too long for version 6-L.
+    """
+    data = text.encode("utf-8")
+    version = None
+    for v in range(1, 7):
+        data_cw = _QR_TOTAL[v] - _QR_ECC_LEN[v] * _QR_BLOCKS[v]
+        if 4 + 8 + len(data) * 8 + 4 <= data_cw * 8:
+            version = v
+            break
+    if version is None:
+        return None
+    size = 17 + 4 * version
+    data_cw = _QR_TOTAL[version] - _QR_ECC_LEN[version] * _QR_BLOCKS[version]
+    # Bit stream: mode 0100, 8-bit length, data, terminator, pad to byte,
+    # then 0xEC / 0x11 pad bytes.
+    bits = []
+    for b in (0, 1, 0, 0):
+        bits.append(b)
+    for i in range(7, -1, -1):
+        bits.append((len(data) >> i) & 1)
+    for byte in data:
+        for i in range(7, -1, -1):
+            bits.append((byte >> i) & 1)
+    cap = data_cw * 8
+    bits.extend([0] * min(4, cap - len(bits)))
+    while len(bits) % 8:
+        bits.append(0)
+    codewords = []
+    for i in range(0, len(bits), 8):
+        v = 0
+        for b in bits[i:i + 8]:
+            v = (v << 1) | b
+        codewords.append(v)
+    pad = 0xEC
+    while len(codewords) < data_cw:
+        codewords.append(pad)
+        pad = 0x11 if pad == 0xEC else 0xEC
+    # Split into blocks, Reed-Solomon ECC, interleave.
+    ecc_len = _QR_ECC_LEN[version]
+    nblocks = _QR_BLOCKS[version]
+    short_len = len(codewords) // nblocks
+    blocks = []
+    idx = 0
+    for b in range(nblocks):
+        ln = short_len + (1 if b < len(codewords) % nblocks else 0)
+        blocks.append(codewords[idx:idx + ln])
+        idx += ln
+    divisor = _qr_rs_divisor(ecc_len)
+    ecc_blocks = [_qr_rs_remainder(blk, divisor) for blk in blocks]
+    final = []
+    for i in range(max(len(b) for b in blocks)):
+        for blk in blocks:
+            if i < len(blk):
+                final.append(blk[i])
+    for i in range(ecc_len):
+        for blk in ecc_blocks:
+            final.append(blk[i])
+    # Function modules + data placement.
+    matrix = [[False] * size for _ in range(size)]
+    is_func = [[False] * size for _ in range(size)]
+
+    def set_func(r, c, dark):
+        if 0 <= r < size and 0 <= c < size:
+            matrix[r][c] = dark
+            is_func[r][c] = True
+
+    def finder(cr, cc):
+        for dr in range(-4, 5):
+            for dc in range(-4, 5):
+                r, c = cr + dr, cc + dc
+                dist = max(abs(dr), abs(dc))
+                # dist 3 = outer dark border, 2 = white ring,
+                # 0-1 = dark centre, 4 = white separator.
+                set_func(r, c, dist not in (2, 4))
+
+    for cr, cc in ((3, 3), (3, size - 4), (size - 4, 3)):
+        finder(cr, cc)
+    for i in range(8, size - 8):
+        set_func(6, i, i % 2 == 0)
+        set_func(i, 6, i % 2 == 0)
+    for pos in _QR_ALIGN[version]:
+        for r in range(pos - 2, pos + 3):
+            for c in range(pos - 2, pos + 3):
+                set_func(r, c, max(abs(r - pos), abs(c - pos)) != 1)
+    set_func(size - 8, 8, True)  # dark module
+    # Reserve format-info areas. (8,6) and (6,8) are timing modules,
+    # not format info — do not overwrite them. The second copy is
+    # row 8 cols size-8..size-1 (8 cells) and col 8 rows
+    # size-7..size-1 (7 cells); (size-8, 8) is the dark module,
+    # not format info.
+    for i in range(9):
+        if i != 6:
+            set_func(8, i, False)
+            set_func(i, 8, False)
+    for i in range(8):
+        set_func(8, size - 1 - i, False)
+    for i in range(7):
+        set_func(size - 1 - i, 8, False)
+    # Data bits, zigzag up columns from the bottom right.
+    bits = []
+    for byte in final:
+        for i in range(7, -1, -1):
+            bits.append((byte >> i) & 1)
+    bit_idx = 0
+    upward = True
+    col = size - 1
+    while col >= 1:
+        if col == 6:
+            col = 5
+        for i in range(size):
+            r = size - 1 - i if upward else i
+            for c in (col, col - 1):
+                if not is_func[r][c] and bit_idx < len(bits):
+                    matrix[r][c] = bool(bits[bit_idx])
+                    bit_idx += 1
+        upward = not upward
+        col -= 2
+    # Try every mask, keep the lowest penalty.
+    best, best_score = None, None
+    for mask in range(8):
+        trial = [row[:] for row in matrix]
+        for r in range(size):
+            for c in range(size):
+                if not is_func[r][c] and _qr_masked(r, c, mask):
+                    trial[r][c] = not trial[r][c]
+        fmt = _qr_format_bits(mask)
+        for i in range(15):
+            # Format bits are placed MSB first: i=0 is fmt's bit 14.
+            bit = bool((fmt >> (14 - i)) & 1)
+            # Top-left copy: row 8 cols 0-5,7,8, then col 8 rows 7,5-0.
+            if i < 6:
+                trial[8][i] = bit
+            elif i < 8:
+                trial[8][i + 1] = bit
+            elif i == 8:
+                trial[7][8] = bit
+            else:
+                trial[14 - i][8] = bit
+            # Second copy: col 8 rows size-1..size-7, then
+            # row 8 cols size-8..size-1.
+            if i < 7:
+                trial[size - 1 - i][8] = bit
+            else:
+                trial[8][size - 8 + (i - 7)] = bit
+        score = _qr_penalty(trial)
+        if best_score is None or score < best_score:
+            best, best_score = trial, score
+    return best
+
+
+def qr_svg(text, px=120):
+    """Small QR code for `text` as an inline SVG string, or '' if too long."""
+    matrix = qr_modules(text)
+    if matrix is None:
+        return ""
+    size = len(matrix)
+    quiet = 4
+    total = size + quiet * 2
+    parts = []
+    for r in range(size):
+        for c in range(size):
+            if matrix[r][c]:
+                parts.append("M%d %dh1v1h-1z" % (c + quiet, r + quiet))
+    return ('<svg width="%d" height="%d" viewBox="0 0 %d %d" '
+            'xmlns="http://www.w3.org/2000/svg" role="img" '
+            'aria-label="订阅二维码"><rect width="%d" height="%d" fill="white"/>'
+            '<path fill="black" d="%s"/></svg>'
+            % (px, px, total, total, total, total, "".join(parts)))
+
+
 def rename_link(link, prefix):
     """Prefix a node name with [CC] / [DD] / [123.59] etc.
 
@@ -228,7 +550,7 @@ def rename_link(link, prefix):
 
 
 def server_id_for_url(url):
-    """Stable identity for a source: the UUID in /<UUID>/sub.
+    """Stable identity for a source: the UUID in /<UUID>/sub[/v2rayn].
 
     The UUID does not change when the tunnel domain, IP or port
     changes, so a re-register with a new domain updates the SAME
@@ -240,6 +562,9 @@ def server_id_for_url(url):
         parts = [x for x in path.split("/") if x]
         if len(parts) >= 2 and parts[-1] == "sub":
             return "uuid:" + parts[-2]
+        if len(parts) >= 3 and parts[-2] == "sub" and parts[-1] in (
+                "v2rayn", "auto", "clash", "sing-box", "shadowrocket", "throne"):
+            return "uuid:" + parts[-3]
     except Exception:
         pass
     import hashlib
@@ -255,7 +580,10 @@ def valid_sub_url(url):
     if u.scheme not in ("http", "https") or not u.hostname:
         return False
     parts = [x for x in u.path.strip("/").split("/") if x]
-    return len(parts) >= 1 and parts[-1] == "sub"
+    if len(parts) >= 1 and parts[-1] == "sub":
+        return True
+    return (len(parts) >= 2 and parts[-2] == "sub" and parts[-1] in (
+        "v2rayn", "auto", "clash", "sing-box", "shadowrocket", "throne"))
 
 
 class Merger:
@@ -585,15 +913,24 @@ def make_handler(merger, token, register_token):
             sys.stderr.write("[%s] %s\n" % (
                 time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
 
-        def _send(self, code, body, ctype):
+        def _send(self, code, body, ctype, extra_headers=None):
             data = body.encode("utf-8") if isinstance(body, str) else body
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
+
+        def _merged_url(self):
+            host = (self.headers.get("Host") or "localhost").strip()
+            bare = host.split(":")[0]
+            # Tunnel / domain hosts are https; localhost / plain IPs are http.
+            scheme = "https" if ("." in bare and not bare[0].isdigit()) else "http"
+            return "%s://%s/%s/sub" % (scheme, host, token)
 
         def do_GET(self):
             self._handle()
@@ -668,8 +1005,14 @@ def make_handler(merger, token, register_token):
                 self._send(200, page, "text/html; charset=utf-8")
                 return
             parts = [p for p in path.split("/") if p]
-            if len(parts) == 2 and parts[0] == token and parts[1] in ("sub", "sub.txt", "status"):
-                if parts[1] == "status":
+            if len(parts) == 2 and parts[0] == token and parts[1] in ("sub", "sub.txt", "status", "qr"):
+                if parts[1] == "qr":
+                    svg = qr_svg(self._merged_url(), px=240)
+                    if not svg:
+                        self._send(404, "qr too long\n", "text/plain; charset=utf-8")
+                    else:
+                        self._send(200, svg, "image/svg+xml; charset=utf-8")
+                elif parts[1] == "status":
                     b64, plain, stats = merger.merged()
                     total = len([ln for ln in plain.splitlines() if ln.strip()])
                     # 浏览器打开显示中文页面；curl / 程序请求仍返回 JSON，
@@ -698,7 +1041,11 @@ def make_handler(merger, token, register_token):
                             "<p>版本：%s</p>"
                             "<p>合并节点总数：<b>%d</b></p>"
                             "<p>已注册服务器：<b>%d</b> 台</p>%s"
-                            "</body></html>" % (VERSION, total, len(stats), body))
+                            "<p>扫码添加订阅（备注名：合并订阅）：</p>%s"
+                            "<p>合并订阅链接：<code>%s</code></p>"
+                            "</body></html>" % (VERSION, total, len(stats), body,
+                                                qr_svg(self._merged_url(), px=120),
+                                                html.escape(self._merged_url())))
                         self._send(200, page, "text/html; charset=utf-8")
                     else:
                         self._send(200, json.dumps(
@@ -707,10 +1054,22 @@ def make_handler(merger, token, register_token):
                             "application/json; charset=utf-8")
                 elif parts[1] == "sub.txt":
                     _, plain, _ = merger.merged()
-                    self._send(200, plain, "text/plain; charset=utf-8")
+                    # #profile-title is the in-content name: clients that
+                    # decode the subscription see it as the profile name.
+                    # The HTTP headers below are the first-priority name
+                    # (Hiddify / Clash / Marzban style).
+                    titled = "#profile-title: base64:%s\n%s" % (
+                        PROFILE_TITLE_B64, plain)
+                    self._send(200, titled, "text/plain; charset=utf-8",
+                               extra_headers=_PROFILE_HEADERS)
                 else:
-                    b64, _, _ = merger.merged()
-                    self._send(200, b64, "text/plain; charset=utf-8")
+                    b64, plain, _ = merger.merged()
+                    titled_plain = "#profile-title: base64:%s\n%s" % (
+                        PROFILE_TITLE_B64, plain)
+                    titled_b64 = base64.b64encode(
+                        titled_plain.encode("utf-8")).decode("ascii")
+                    self._send(200, titled_b64, "text/plain; charset=utf-8",
+                               extra_headers=_PROFILE_HEADERS)
                 return
             self._send(404, "not found\n", "text/plain; charset=utf-8")
 

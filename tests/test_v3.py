@@ -210,7 +210,7 @@ def main():
                              env={**os.environ, "SB_INSTALL_ENV": env_path,
                                   "AGENT_CONF": "/nonexistent.conf"})
         check("agent build-url uses tunnel domain when Argo on",
-              out.stdout.strip() == "https://age-unsigned-sail-tract.trycloudflare.com/aaaaaaaa-1111-2222-3333-444444444444/sub",
+              out.stdout.strip() == "https://age-unsigned-sail-tract.trycloudflare.com/aaaaaaaa-1111-2222-3333-444444444444/sub/v2rayn",
               out.stdout)
         with open(env_path, "w") as f:
             f.write('WIZ_UUID=bbbbbbbb-1111-2222-3333-444444444444\n'
@@ -221,7 +221,7 @@ def main():
                              env={**os.environ, "SB_INSTALL_ENV": env_path,
                                   "AGENT_CONF": "/nonexistent.conf"})
         check("agent build-url direct IPv6 brackets",
-              out.stdout.strip() == "http://[2001:db8::1]:8080/bbbbbbbb-1111-2222-3333-444444444444/sub",
+              out.stdout.strip() == "http://[2001:db8::1]:8080/bbbbbbbb-1111-2222-3333-444444444444/sub/v2rayn",
               out.stdout)
     finally:
         proc.terminate()

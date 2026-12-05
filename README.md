@@ -128,12 +128,26 @@ nginx 的任何端口都碰不到它，节点不可能因此不通。
 ## 它怎么合
 
 - 每台 40 版的订阅都是 base64 编码的节点列表（一行一个链接），地址形如
-  `https://<隧道域名>/<UUID>/sub` 或 `http://<IP>:8080/<UUID>/sub`。
+  `https://<隧道域名>/<UUID>/sub/v2rayn` 或 `http://<IP>:8080/<UUID>/sub/v2rayn`。
+  注意是 `/sub/v2rayn` 不是裸 `/sub`：裸 `/sub` 在合并服务那台机器上
+  会被合并服务的 nginx location 撞上（见下），所以 agent 一律拼
+  `/sub/v2rayn`，合并服务也认这个格式（裸 `/sub` 的手动源照样认）。
 - 服务每次收到请求就去拉所有源订阅（手动 + 已注册且 15 分钟内上报过
   的），解开 base64，逐行合并，再重新 base64 编码后返回，60 秒缓存。
 - **容错**：一台源拉不到，另外几台照常合并返回，不会整个订阅 404，
   状态页会标出哪台失败了。
-- 只支持默认的 v2rayn 格式订阅（`/<UUID>/sub`），不要填 `/clash` 那种。
+- 只支持默认的 v2rayn 格式订阅（`/<UUID>/sub/v2rayn`），不要填 `/clash` 那种。
+
+## nginx 转发：必须是精确路径，不能用通用正则
+
+2026-12-05 在 DD 上实测发现的坑：合并服务的 nginx location 如果写成
+通用正则 `^/[A-Za-z0-9_-]{8,}/sub$`，会把 DD 自己的
+`/<UUID>/sub` 也劫持到合并服务（404），合并服务校验 DD 的订阅时
+拉到的就是自己的 404，于是 DD 永远注册不上，总订阅一直是 0。
+所以 `install.sh` 现在只写**精确路径**：`/<TOKEN>/sub`、
+`/<TOKEN>/sub.txt`、`/status`、`/qr` 和
+`/<REGISTER_TOKEN>/register|unregister`，重装时会先删掉旧的
+location 再重插，不会重复。
 
 ## 总链接长什么样
 
@@ -142,10 +156,28 @@ nginx 的任何端口都碰不到它，节点不可能因此不通。
 
 - `/<TOKEN>/sub`：合并后的 base64 订阅（客户端用的就是这个）
 - `/<TOKEN>/sub.txt`：明文版，一行一个节点链接（排错用）
-- `/<TOKEN>/status`：每台源拉到几个节点、用的什么前缀、哪台失败了
+- `/<TOKEN>/status`：每台源拉到几个节点、用的什么前缀、哪台失败了；
+  浏览器打开是中文页面，带一个 120px 的小二维码，扫码就能加订阅
+- `/<TOKEN>/qr`：合并订阅链接的二维码（SVG，240px），直接打开就能扫
 - `/`：状态页（不显示源订阅 URL）
 - `POST /<REGISTER_TOKEN>/register`：agent 上报（带 `{"url":...,"name":...,"prefix":...,"hostname":...}`）
 - `POST /<REGISTER_TOKEN>/unregister`：agent 注销（带 `{"server_id":...}` 或 `{"url":...}`）
+
+### 备注名自动显示“合并订阅”
+
+总订阅加进客户端后，备注名默认就是“合并订阅”，不用手动改名，
+靠三层（按客户端优先级，先有的先生效）：
+
+1. 响应头 `Profile-Title: base64:5ZCI5bm26K6i6ZiF`
+   （Hiddify / Clash / Marzban 等认这个头）；
+2. 响应头 `Content-Disposition: attachment; filename*=UTF-8''%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85.txt`
+   （认 `filename*` 的客户端用它）；
+3. 订阅内容第一行 `#profile-title: base64:5ZCI5bm26K6i6ZiF`
+   （解开 base64 后第一行就是它，认内容里这行的客户端用它）。
+
+注意：已经加进客户端的旧订阅不会自动改名——客户端只在**新添加**
+时读这些名字，刷新时保留你已有的名字。想看到“合并订阅”，把旧的
+那条删掉，重新扫 `/status` 上的二维码（或重新粘贴总链接）加一次。
 
 ## Worker 版（v2.0，没变）
 
@@ -170,12 +202,16 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `cloudflare/worker.js` / `cloudflare/wrangler.toml` — Worker 版（v2.0 手动版）
 - `cloudflare/test_worker.mjs` — Worker 版本地测试
 - `tests/test_merge.py` — 合并测试（模拟 CC/DD/Oracle 三份订阅 + 一台挂掉的源）
+- `tests/test_qr.py` — 二维码测试（纯标准库 QR 编码，zbar 真扫解码）
 - `tests/test_v2.py` — v2.0 测试（前缀推导、重名、Unix socket、TCP 自动选口）
 - `tests/test_v3.py` — v3.0 测试（注册/错密码/坏链接/换域名/过期/注销/agent 拼链接）
 
 ## 测试结果（本地模拟，2026-12-05）
 
-- `python3 tests/test_merge.py`：**11/11 通过**。
+- `python3 tests/test_merge.py`：**17/17 通过**（含 Profile-Title 头、
+  `#profile-title` 行、`/qr`、状态页二维码）。
+- `python3 tests/test_qr.py`：**14/14 通过**（zbar 真扫解码，合并链接
+  58 字符、100 字符、临时隧道长域名都通过）。
 - `python3 tests/test_v2.py`：**22/22 通过**。
 - `python3 tests/test_v3.py`：**20/20 通过**。
   注册有效源、错上报密码 403、坏链接 400、空订阅拒绝、同一 UUID
@@ -183,6 +219,10 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   没上报自动掉线但状态页可见、agent 从假 install.env 拼出隧道域名
   链接和 IPv6 直连链接。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
-- **还没在真服务器上验证**，装到 DD、各台 agent 跑起来后需要实测一次：
-  总链接能拉到 57 个节点（3 台 × 19 个协议，装满的话），每台各挑
-  一个节点测通，CC 换一次临时隧道域名看 5 分钟内是不是自动更新了。
+- **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，`/status` 中文
+  页面能打开，但 `total: 0`——就是上面说的 nginx 通用正则劫持了 DD
+  自己的 `/<UUID>/sub`，DD 注册不上。修好后（精确路径 + agent 改
+  `/sub/v2rayn`）需要**在 DD 上重跑一遍一键安装**，再在 CC、Oracle
+  上装 agent，然后看 `/status`：先到 19，再到 57（3 台 × 19 个协议，
+  装满的话），每台各挑一个节点测通，CC 换一次临时隧道域名看 5 分钟
+  内是不是自动更新了。

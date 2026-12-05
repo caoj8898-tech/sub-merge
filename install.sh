@@ -105,8 +105,12 @@ if [ "$DO_NGINX" = "1" ]; then
   # just returns "sing-box subscription server". The location MUST
   # live INSIDE the existing sing-box server block
   # (/etc/nginx/conf.d/sing-box-sub.conf, the same port Argo points to).
-  # The regex MUST also be quoted: {8,} unquoted makes nginx read
-  # the brace as a block start ("unknown directive 8,}/...").
+  # CRITICAL (2026-12-05, live DD): the location must match ONLY this
+  # merger's TOKEN and REGISTER_TOKEN, exactly. A generic regex like
+  # ^/[A-Za-z0-9_-]{8,}/sub$ also matches every sing-box UUID
+  # (/<UUID>/sub), so DD's own subscription was hijacked to the
+  # merger (404), the merger's own verification of that URL failed,
+  # and no server could ever register — total stayed 0.
   rm -f /etc/nginx/conf.d/sub-merge.conf
   NGX_CONF="/etc/nginx/conf.d/sing-box-sub.conf"
   if [ ! -f "$NGX_CONF" ]; then
@@ -115,25 +119,41 @@ if [ "$DO_NGINX" = "1" ]; then
     echo "to your nginx server block by hand, then run: nginx -t && systemctl reload nginx"
   else
     cp -n "$NGX_CONF" "$NGX_CONF.bak-sub-merge" 2>/dev/null || true
-    if grep -q "sub-merge:" "$NGX_CONF"; then
-      echo "sub-merge location already in $NGX_CONF — keeping it."
-    else
-      python3 - "$NGX_CONF" <<'PYEOF'
+    python3 - "$NGX_CONF" "$TOKEN" "$REGISTER_TOKEN" <<'PYEOF'
 import sys
-path = sys.argv[1]
-loc = """    # sub-merge: proxy through the existing Argo tunnel.
-    # Upstream is the Unix socket — no TCP port involved.
-    # /<TOKEN>/sub|sub.txt|status = the merged subscription (public link)
-    # /<REGISTER_TOKEN>/register|unregister = agent registration (secret)
-    location ~ "^/[A-Za-z0-9_-]{8,}/(sub|sub\\.txt|status|register|unregister)$" {
-        proxy_pass http://unix:/run/sub-merge/sub-merge.sock;
-        proxy_set_header Host $host;
-        proxy_http_version 1.1;
-        client_max_body_size 16k;
-    }
-"""
+path, token, reg = sys.argv[1], sys.argv[2], sys.argv[3]
+def loc_block(p, extra=""):
+    return ("    location = %s {\n"
+            "        proxy_pass http://unix:/run/sub-merge/sub-merge.sock;\n"
+            "        proxy_set_header Host $http_host;\n"
+            "        proxy_http_version 1.1;\n%s    }\n" % (p, extra))
+loc = ("    # sub-merge: proxy through the existing Argo tunnel.\n"
+       "    # Upstream is the Unix socket — no TCP port involved.\n"
+       "    # Exact paths only: a regex here would also match sing-box\n"
+       "    # UUIDs (/<UUID>/sub) and hijack the server's own subscription.\n"
+       + loc_block("/%s/sub" % token)
+       + loc_block("/%s/sub.txt" % token)
+       + loc_block("/%s/status" % token)
+       + loc_block("/%s/qr" % token)
+       + loc_block("/%s/register" % reg, "        client_max_body_size 16k;\n")
+       + loc_block("/%s/unregister" % reg, "        client_max_body_size 16k;\n"))
 with open(path, encoding="utf-8") as f:
-    text = f.read()
+    lines = f.readlines()
+# Remove any earlier sub-merge block (old regex or old tokens) first,
+# so a re-install updates the paths instead of duplicating them.
+# The block is always inserted just before the server's final "}",
+# so delete from the marker to that final brace.
+if any("sub-merge:" in ln for ln in lines):
+    start = next(i for i, ln in enumerate(lines) if "sub-merge:" in ln)
+    end = len(lines) - 1
+    while end > start and lines[end].strip() == "":
+        end -= 1
+    assert lines[end].strip() == "}", "server closing brace not found"
+    del lines[start:end]
+    text = "".join(lines)
+    print("Removed old sub-merge location from %s" % path)
+else:
+    text = "".join(lines)
 idx = text.rstrip().rfind("\n}")
 if idx < 0:
     raise SystemExit("cannot find closing brace of server block in %s" % path)
@@ -142,7 +162,6 @@ with open(path, "w", encoding="utf-8") as f:
     f.write(text)
 print("Inserted sub-merge location into %s" % path)
 PYEOF
-    fi
     if nginx -t; then
       systemctl reload nginx
     else

@@ -79,8 +79,9 @@ def serve(handler, port):
     return srv
 
 
-def get(url):
-    with urllib.request.urlopen(url, timeout=5) as r:
+def get(url, headers=None):
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=5) as r:
         return r.status, r.read()
 
 
@@ -131,8 +132,25 @@ def main():
                        all(s["ok"] for s in st["sources"]
                            if s["name"] != "Dead")))
         status, body = get(base + "/sub")
+        # /sub must carry the profile name: Profile-Title header and
+        # a #profile-title line as the first decoded line.
+        import urllib.request as _rq
+        _req = _rq.Request(base + "/sub")
+        with _rq.urlopen(_req, timeout=5) as _resp:
+            checks.append(("Profile-Title header is 合并订阅 (base64)",
+                           _resp.headers.get("Profile-Title")
+                           == "base64:5ZCI5bm26K6i6ZiF",
+                           _resp.headers.get("Profile-Title")))
+            checks.append(("Content-Disposition carries 合并订阅 filename*",
+                           "filename*=UTF-8''%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85.txt"
+                           in (_resp.headers.get("Content-Disposition") or "")))
         merged = base64.b64decode(body).decode()
-        lines = [ln for ln in merged.splitlines() if ln.strip()]
+        lines = [ln for ln in merged.splitlines()
+                 if ln.strip() and not ln.startswith("#")]
+        checks.append(("first decoded line is #profile-title 合并订阅",
+                       merged.splitlines()[0]
+                       == "#profile-title: base64:5ZCI5bm26K6i6ZiF",
+                       merged.splitlines()[:1]))
         checks.append(("merged decodes to 6 links", len(lines) == 6, lines))
         import urllib.parse as _up
         names = [_up.unquote(ln.split("#", 1)[-1]) if "#" in ln else ""
@@ -155,7 +173,21 @@ def main():
                                for ln in lines)))
         status, body = get(base + "/sub.txt")
         checks.append(("plain-text endpoint same count",
-                       len(body.decode().splitlines()) == 6))
+                       len([ln for ln in body.decode().splitlines()
+                            if ln.strip() and not ln.startswith("#")]) == 6))
+        checks.append(("plain-text endpoint starts with #profile-title",
+                       body.decode().splitlines()[0]
+                       == "#profile-title: base64:5ZCI5bm26K6i6ZiF"))
+        # QR: /<TOKEN>/qr returns a small SVG that actually decodes
+        # (checked for content here; full decode is in test_qr.py).
+        status, body = get(base + "/qr")
+        checks.append(("qr endpoint returns SVG",
+                       status == 200 and body.decode().strip().startswith("<svg")
+                       and 'width="240"' in body.decode(), body[:80]))
+        status, body = get(base + "/status", headers={"Accept": "text/html"})
+        checks.append(("status HTML shows QR and 合并订阅",
+                       status == 200 and "<svg" in body.decode()
+                       and "合并订阅" in body.decode(), body[:200]))
         try:
             get("http://127.0.0.1:26100/wrong-token/sub")
             checks.append(("wrong token 404", False))
