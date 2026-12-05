@@ -3,7 +3,7 @@
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
-# DD (fixed tunnel dd.corg.cc.cd) is recommended, but any host works,
+# DD (fixed tunnel) is recommended, but any host works,
 # and moving the merger to another server later is just re-running this.
 #
 # Usage:
@@ -14,6 +14,8 @@
 #   bash install.sh --nginx --register-self [--name CC]
 #                              (also install the agent on THIS server so it
 #                               reports its own subscription URL)
+# After install, run `sub-merge` on this host for the management menu
+# (rotate the subscription token, check status).
 # Existing /etc/sub-merge/config.json is NEVER overwritten on re-install.
 # The two tokens are printed once at first install — save them. The public
 # TOKEN goes in the client link; REGISTER_TOKEN is the agent secret and
@@ -53,6 +55,12 @@ cp "$DIR/sub_merge.py" "$INSTALL_DIR/sub_merge.py"
 chmod +x "$INSTALL_DIR/sub_merge.py"
 cp "$DIR/nginx-apply.sh" "$INSTALL_DIR/nginx-apply.sh"
 chmod +x "$INSTALL_DIR/nginx-apply.sh"
+cp "$DIR/menu.sh" "$INSTALL_DIR/menu.sh"
+chmod +x "$INSTALL_DIR/menu.sh"
+# `sub-merge` shortcut: type it on the merger host to open the menu
+# (rotate the subscription token, check status). Re-link on every
+# install so a stale link is repaired, not left dangling.
+ln -sf "$INSTALL_DIR/menu.sh" /usr/local/bin/sub-merge
 if [ -f "$CONF_DIR/config.json" ]; then
   echo "Keeping existing $CONF_DIR/config.json (not overwritten)."
 else
@@ -185,3 +193,4 @@ echo -e "\033[1;33mrm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/c
 echo "（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）"
 echo "各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。"
 echo "查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status"
+echo "管理菜单：在合并服务这台机器上敲 sub-merge 就能换订阅密码、看合并状态。"

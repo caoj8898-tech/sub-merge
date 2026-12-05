@@ -15,9 +15,10 @@ those exact values and no placeholder survives anywhere in the
 output.
 
 Writes to real system paths (/etc/sub-merge/, /opt/sub-merge/,
-/etc/systemd/system/sub-merge.service, and $DIR/config.json which
-install.sh creates from the example) and refuses to run when a
-real merger install is present. Restores everything afterwards.
+/etc/systemd/system/sub-merge.service, /usr/local/bin/sub-merge,
+and $DIR/config.json which install.sh creates from the example)
+and refuses to run when a real merger install is present.
+Restores everything afterwards.
 Usage: python3 tests/test_install_merger.py
 """
 import json
@@ -49,8 +50,9 @@ def main():
         print("SKIP: needs root (writes /etc/sub-merge, /opt/sub-merge)")
         return 0
     for p in ("/etc/sub-merge", "/opt/sub-merge",
-              "/etc/systemd/system/sub-merge.service"):
-        if os.path.exists(p):
+              "/etc/systemd/system/sub-merge.service",
+              "/usr/local/bin/sub-merge"):
+        if os.path.exists(p) or os.path.islink(p):
             print("SKIP: a real merger install exists at %s; refusing to touch it" % p)
             return 0
 
@@ -137,11 +139,25 @@ def main():
             syscalls = f.read()
         check("service was restarted (not just enabled)",
               "restart sub-merge.service" in syscalls, syscalls)
+        check("menu installed with a `sub-merge` shortcut",
+              os.path.isfile("/opt/sub-merge/menu.sh")
+              and os.path.islink("/usr/local/bin/sub-merge")
+              and os.readlink("/usr/local/bin/sub-merge") == "/opt/sub-merge/menu.sh",
+              "menu.sh: %s, link: %s" % (
+                  os.path.exists("/opt/sub-merge/menu.sh"),
+                  os.readlink("/usr/local/bin/sub-merge")
+                  if os.path.islink("/usr/local/bin/sub-merge") else None))
+        check("install output mentions the menu shortcut",
+              "sub-merge" in text and "换订阅密码" in text, text[-2000:])
     finally:
         shutil.rmtree("/etc/sub-merge", ignore_errors=True)
         shutil.rmtree("/opt/sub-merge", ignore_errors=True)
         try:
             os.unlink("/etc/systemd/system/sub-merge.service")
+        except FileNotFoundError:
+            pass
+        try:
+            os.unlink("/usr/local/bin/sub-merge")
         except FileNotFoundError:
             pass
         if dir_config_existed:
