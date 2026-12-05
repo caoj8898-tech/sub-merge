@@ -63,7 +63,11 @@ fi
 chmod 600 "$CONF_DIR/registry.json" 2>/dev/null || true
 cp "$DIR/systemd/sub-merge.service" /etc/systemd/system/sub-merge.service
 systemctl daemon-reload
-systemctl enable --now sub-merge.service
+systemctl enable sub-merge.service
+# restart (not just enable --now): a re-install must actually reload the
+# NEW sub_merge.py — enable --now on an already-running service is a
+# no-op and the old code keeps serving, so /status stays English/old.
+systemctl restart sub-merge.service
 sleep 1
 systemctl status sub-merge.service --no-pager -l | head -n 20
 
