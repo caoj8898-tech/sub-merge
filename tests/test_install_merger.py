@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of install.sh's printed agent one-liner (v3.2).
+"""End-to-end test of install.sh's printed agent one-liner (v3.3).
 
 The merger install must print the agent install as a COMPLETE
 one-liner — download + merger URL + register token already filled
@@ -71,7 +71,7 @@ def main():
                     "exit 0\n" % tmp)
         with open(os.path.join(fakebin, "curl"), "w") as f:
             f.write("#!/bin/bash\n"
-                    "echo '{\"version\":\"v3.2 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
+                    "echo '{\"version\":\"v3.3 (2026.12.05)\",\"total\":0,\"sources\":[]}'\n"
                     "exit 0\n")
         for name in ("systemctl", "curl"):
             os.chmod(os.path.join(fakebin, name), 0o755)

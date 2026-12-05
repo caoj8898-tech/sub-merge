@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.2 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.3 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-echo "== sub-merge v3.2 install =="
+echo "== sub-merge v3.3 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.

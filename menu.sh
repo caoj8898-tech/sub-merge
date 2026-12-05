@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.2 menu — management menu for the merger host.
+# sub-merge v3.3 menu — management menu for the merger host.
 # Installed to /opt/sub-merge/menu.sh by install.sh, with a `sub`
 # shortcut in /usr/local/bin. Run it ON the merger host (DD):
 #   sub
