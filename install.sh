@@ -70,8 +70,15 @@ systemctl status sub-merge.service --no-pager -l | head -n 20
 TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['token'])")"
 REGISTER_TOKEN="$(python3 -c "import json; print(json.load(open('$CONF_DIR/config.json'))['register_token'])")"
 # Where does this server's own subscription live? (for the printed URLs)
+# install.env stores values quoted, e.g. WIZ_ARGO_DOMAIN='dd.corg.cc.cd' —
+# strip the surrounding quotes or the printed URLs (and self-register)
+# end up as https://'dd.corg.cc.cd'/... which no browser/client accepts.
 TUNNEL_DOMAIN="$(grep -E '^WIZ_ARGO_DOMAIN=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || echo "")"
+TUNNEL_DOMAIN="${TUNNEL_DOMAIN%\"}"; TUNNEL_DOMAIN="${TUNNEL_DOMAIN#\"}"
+TUNNEL_DOMAIN="${TUNNEL_DOMAIN%\'}"; TUNNEL_DOMAIN="${TUNNEL_DOMAIN#\'}"
 SERVER_IP="$(grep -E '^WIZ_SERVER_ADDR=' /etc/sing-box/install.env 2>/dev/null | cut -d= -f2- || hostname -I 2>/dev/null | awk '{print $1}')"
+SERVER_IP="${SERVER_IP%\"}"; SERVER_IP="${SERVER_IP#\"}"
+SERVER_IP="${SERVER_IP%\'}"; SERVER_IP="${SERVER_IP#\'}"
 if [ -n "$TUNNEL_DOMAIN" ]; then MERGER_HOST="https://$TUNNEL_DOMAIN"; else MERGER_HOST="http://$SERVER_IP"; fi
 echo ""
 echo -e "\033[1;33m================ 请保存以下信息 ================\033[0m"
@@ -87,20 +94,59 @@ curl -fsS --unix-socket /run/sub-merge/sub-merge.sock "http://localhost/${TOKEN}
 if [ "$DO_NGINX" = "1" ]; then
   echo ""
   echo "== nginx proxy (through this server's Argo tunnel) =="
-  cat > /etc/nginx/conf.d/sub-merge.conf <<'EOF'
-# sub-merge: proxy through the existing Argo tunnel (port 8080 nginx).
-# Upstream is the Unix socket — no TCP port involved.
-# The token is part of the path, so each location only matches its token.
-# /<TOKEN>/sub|sub.txt|status = the merged subscription (public link)
-# /<REGISTER_TOKEN>/register|unregister = agent registration (secret)
-location ~ ^/[A-Za-z0-9_-]{8,}/(sub|sub\.txt|status|register|unregister)$ {
-    proxy_pass http://unix:/run/sub-merge/sub-merge.sock;
-    proxy_set_header Host $host;
-    proxy_http_version 1.1;
-    client_max_body_size 16k;
-}
-EOF
-  nginx -t && systemctl reload nginx
+  # BUGFIX (2026-12-05): a bare `location` in its own conf.d file is
+  # INVALID — conf.d is included at http level, and nginx refuses
+  # "location directive is not allowed here", so the reload failed
+  # and /<TOKEN>/sub fell through to sing-box's `location /`, which
+  # just returns "sing-box subscription server". The location MUST
+  # live INSIDE the existing sing-box server block
+  # (/etc/nginx/conf.d/sing-box-sub.conf, the same port Argo points to).
+  # The regex MUST also be quoted: {8,} unquoted makes nginx read
+  # the brace as a block start ("unknown directive 8,}/...").
+  rm -f /etc/nginx/conf.d/sub-merge.conf
+  NGX_CONF="/etc/nginx/conf.d/sing-box-sub.conf"
+  if [ ! -f "$NGX_CONF" ]; then
+    echo "WARNING: $NGX_CONF not found — skipping nginx proxy."
+    echo "The merger still runs on its Unix socket; add the location below"
+    echo "to your nginx server block by hand, then run: nginx -t && systemctl reload nginx"
+  else
+    cp -n "$NGX_CONF" "$NGX_CONF.bak-sub-merge" 2>/dev/null || true
+    if grep -q "sub-merge:" "$NGX_CONF"; then
+      echo "sub-merge location already in $NGX_CONF — keeping it."
+    else
+      python3 - "$NGX_CONF" <<'PYEOF'
+import sys
+path = sys.argv[1]
+loc = """    # sub-merge: proxy through the existing Argo tunnel.
+    # Upstream is the Unix socket — no TCP port involved.
+    # /<TOKEN>/sub|sub.txt|status = the merged subscription (public link)
+    # /<REGISTER_TOKEN>/register|unregister = agent registration (secret)
+    location ~ "^/[A-Za-z0-9_-]{8,}/(sub|sub\\.txt|status|register|unregister)$" {
+        proxy_pass http://unix:/run/sub-merge/sub-merge.sock;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        client_max_body_size 16k;
+    }
+"""
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+idx = text.rstrip().rfind("\n}")
+if idx < 0:
+    raise SystemExit("cannot find closing brace of server block in %s" % path)
+text = text[:idx+1] + loc + text[idx+1:]
+with open(path, "w", encoding="utf-8") as f:
+    f.write(text)
+print("Inserted sub-merge location into %s" % path)
+PYEOF
+    fi
+    if nginx -t; then
+      systemctl reload nginx
+    else
+      echo "ERROR: nginx -t failed — restoring $NGX_CONF from backup."
+      cp "$NGX_CONF.bak-sub-merge" "$NGX_CONF"
+      exit 1
+    fi
+  fi
   echo "Merged subscription (via tunnel): $MERGER_HOST/${TOKEN}/sub"
   echo "Test it: curl -fsS $MERGER_HOST/${TOKEN}/status"
 fi
