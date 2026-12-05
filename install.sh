@@ -149,18 +149,6 @@ if [ "$DO_NGINX" = "1" ]; then
     echo "The merger runs on its socket, but nginx is not routing to it."
     echo "Re-run: bash install.sh --nginx"
   fi
-  # Same check for the homepage (bare domain root): without an exact
-  # `location = /` it falls through to sing-box's `location /` and
-  # answers "sing-box subscription server", so the install commands
-  # on the homepage are invisible even though the merger runs fine
-  # (found live 2026-12-05).
-  echo "Checking $MERGER_HOST/ (homepage) through the tunnel…"
-  if curl -fsS --max-time 10 "$MERGER_HOST/" 2>/dev/null | grep -q '安装命令'; then
-    echo "OK: homepage shows the install commands."
-  else
-    echo "WARNING: homepage did NOT show the install commands."
-    echo "The status page above still works; re-run: bash install.sh --nginx"
-  fi
   echo "Merged subscription (via tunnel): $MERGER_HOST/${TOKEN}/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85"
   echo "Test it: curl -fsS $MERGER_HOST/${TOKEN}/status"
 fi

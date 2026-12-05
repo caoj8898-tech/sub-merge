@@ -1,8 +1,18 @@
-# sub-merge v3.3 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.1 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
 都在一个组里。
+
+## 一键安装（复制粘贴就能用）
+
+```bash
+rm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash install.sh --nginx --register-self --name DD
+```
+
+装在 DD 上（固定隧道，最顺手）。装在别的服务器上，把 `--name DD` 换成
+那台的名字；不写 `--name` 就按域名/IP 自动取名。装完按下面“怎么装”
+第 2 步给其他服务器装 agent。
 
 ## v3.0 自动版：不用再手填订阅链接了
 
@@ -38,14 +48,6 @@ v1/v2 有个毛病：每加一台服务器、每换一次 CC 的临时隧道域�
 合并服务走，客户端重新同步一次新链接即可。
 
 ## 怎么装
-
-不用翻这份文档找合并器的安装命令：合并服务首页
-（`https://<隧道域名>/`，就是域名根路径）和状态页
-（`/<TOKEN>/status`）上直接贴着一条完整的合并器一键安装命令，
-复制粘贴就能用，想指定服务器名字在末尾加 `--name CC`。
-agent 的安装命令不在网页上贴——它要填上报密码，只在下面第 2 步
-和安装输出里有，别把首页链接发给外人以外，上报密码本身也不会
-出现在网页上。
 
 ### 1. 装合并服务（任选一台 VPS，建议 DD）
 
@@ -294,7 +296,7 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   终端二维码 `qr_text` 反向解析回矩阵，和网页 SVG 的矩阵完全一致，
   `--qr-text` 命令行也测过；亮白底、每行复位、留白 2 格也都测过）。
 - `python3 tests/test_v2.py`：**22/22 通过**。
-- `python3 tests/test_v3.py`：**49/49 通过**。
+- `python3 tests/test_v3.py`：**45/45 通过**。
   注册有效源、错上报密码 403、坏链接 400、空订阅拒绝、同一 UUID
   换域名原地更新不重复、未命名源自动得 `[0.1]` 前缀、注销、15 分钟
   没上报自动掉线但状态页可见、agent 从假 install.env 拼出隧道域名
@@ -305,23 +307,10 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   v3.1 新增：按名字选节点只并选中的、不带选择字段重报不丢已存选择、
   `include: []` 清空回全部、已选名字没了在状态里标 missing、新节点
   不自动进、`--list-nodes` 列出编号名字、手动源 `include` 同样过滤。
-  v3.2 新增：首页和状态页贴出两条完整安装命令（合并器 + agent），
-  合并地址和上报密码已填好、无占位符。
-  v3.3 改动：agent 命令撤下网页（上报密码只留在安装输出和本文档里，
-  不出现在任何网页上）；修了首页在域名根路径打不开的问题——以前
-  nginx 只转发了带 TOKEN 的几个精确路径，根路径 `/` 落到 sing-box
-  的 `location /`，只返回 `sing-box subscription server`，首页根本
-  到不了合并服务；现在加了精确 `location = /` 转发，首页就是
-  `https://<隧道域名>/`，安装时也会当场验证首页能不能打开。
 - `python3 tests/test_install_agent.py`：**20/20 通过**（旧配置里有坏的
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
   选择、`--include "1-2"` 选回两个、`--include all` 清空回全部）。
-- `python3 tests/test_nginx_apply.py`：**16/16 通过**（对假的 sing-box
-  配置跑 3 遍：7 条精确转发都在——根路径 `/` + sub + sub.txt + status
-  + qr + register + unregister，只有一个 sub-merge 标记不重复，块里
-  没有通用正则，全部指到 Unix socket，sing-box 自己的根路径回退和
-  旧通用正则原样不动）。
 - `node --test cloudflare/test_worker.mjs`：**5/5 通过**。
 - **DD 实测（2026-12-05）**：合并服务已在 DD 上跑起来，11:22
   实测 `/<TOKEN>/sub`、`/status`、`/sub.txt`、`/qr` 全都只返回

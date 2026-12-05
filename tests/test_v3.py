@@ -531,31 +531,6 @@ def main():
               and stats2[0]["include"] == ["<J> Trojan-TLS"]
               and stats2[0]["count"] == 4 and stats2[0]["kept"] == 1,
               (plain2, stats2))
-
-        # v3.2/v3.3: homepage (and status page) carry the merger
-        # install command as a complete one-liner (no placeholder left
-        # for the user to fill in by hand). The agent command is NOT
-        # on the page (user decision 2026-12-05): it carries the
-        # register token, which stays in the install output only.
-        code, body = req("GET", "http://127.0.0.1:26300/")
-        home = body.decode("utf-8", "replace")
-        check("homepage shows merger install one-liner",
-              code == 200 and "bash install.sh --nginx --register-self" in home
-              and "github.com/caoj8898-tech/sub-merge/archive" in home,
-              home[:400])
-        check("homepage has no placeholder left",
-              "REGISTER_TOKEN" not in home and "换成" not in home, home[:400])
-        check("homepage does NOT show the agent command or register token",
-              "install-agent.sh" not in home
-              and "register-secret-87654321" not in home, home[:400])
-        r = urllib.request.Request(base + "/status",
-                                   headers={"Accept": "text/html"})
-        with urllib.request.urlopen(r, timeout=5) as resp:
-            status_page = resp.read().decode("utf-8", "replace")
-        check("status page shows merger command, no agent command",
-              "bash install.sh --nginx --register-self" in status_page
-              and "install-agent.sh" not in status_page,
-              status_page[:400])
     finally:
         proc.terminate()
         try:

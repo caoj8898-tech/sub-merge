@@ -70,7 +70,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.3 (2026.12.05)"
+VERSION = "v3.1 (2026.12.05)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): clients that read Profile-Title /
 # #profile-title show this as the subscription name when adding it.
@@ -1070,44 +1070,16 @@ def make_handler(merger, token, register_token):
             if self.command != "HEAD":
                 self.wfile.write(data)
 
-        def _merger_base_url(self):
+        def _merged_url(self):
             host = (self.headers.get("Host") or "localhost").strip()
             bare = host.split(":")[0]
             # Tunnel / domain hosts are https; localhost / plain IPs are http.
-            scheme = "https" if ("." in bare and not bare[0].isdigit()) else "http"
-            return "%s://%s" % (scheme, host)
-
-        def _merged_url(self):
             # The '#...' fragment names the subscription in clients that
             # do not read the Profile-Title header (v2rayNG etc.); it is
             # stripped before the request, so the server never sees it.
-            return "%s/%s/sub#%s" % (self._merger_base_url(), token,
-                                     PROFILE_TITLE_FRAG)
-
-        def _install_commands_html(self):
-            """Merger install command shown on the homepage / status page.
-
-            A complete one-liner, ready to paste into a terminal — no
-            token or URL left to fill in by hand (pasting a placeholder
-            literally was a real user error). Only the MERGER command
-            is shown here: the agent command carries the register
-            token, and the user decided (2026-12-05) it must NOT be
-            on the web page — the token stays in the install output
-            only (README has the agent command with a placeholder).
-            """
-            merger_cmd = ("rm -rf /tmp/sub-merge-main && curl -fsSL "
-                          "https://github.com/caoj8898-tech/sub-merge/archive/"
-                          "refs/heads/main.tar.gz | tar xz -C /tmp && "
-                          "cd /tmp/sub-merge-main && "
-                          "bash install.sh --nginx --register-self")
-            return (
-                "<h2>安装命令</h2>"
-                "<p>在这台服务器上安装合并器（已装过再跑一遍就是升级）：</p>"
-                "<pre>%s</pre>"
-                "<p>在其他服务器上装 agent 的命令在 README 里（要填上报密码，"
-                "不在网页上贴）。服务器名字不用改命令：在末尾加 "
-                "<code>--name CC</code> 就指定名字，不加就按域名/IP 自动取名。</p>"
-                % html.escape(merger_cmd))
+            scheme = "https" if ("." in bare and not bare[0].isdigit()) else "http"
+            return "%s://%s/%s/sub#%s" % (scheme, host, token,
+                                          PROFILE_TITLE_FRAG)
 
         def do_GET(self):
             self._handle()
@@ -1177,9 +1149,7 @@ def make_handler(merger, token, register_token):
                     "<p>合并节点总数：<b>%d</b></p><ul>%s</ul>"
                     "<p>在客户端里添加合并订阅：<code>/&lt;TOKEN&gt;/sub</code>（base64）"
                     "或 <code>/&lt;TOKEN&gt;/sub.txt</code>（明文，一行一个节点）。</p>"
-                    "%s"
-                    "</body></html>" % (VERSION, total, rows,
-                                        self._install_commands_html()))
+                    "</body></html>" % (VERSION, total, rows))
                 self._send(200, page, "text/html; charset=utf-8")
                 return
             parts = [p for p in path.split("/") if p]
@@ -1220,11 +1190,9 @@ def make_handler(merger, token, register_token):
                             "<p>已注册服务器：<b>%d</b> 台</p>%s"
                             "<p>扫码添加订阅（备注名：合并订阅）：</p>%s"
                             "<p>合并订阅链接：<code>%s</code></p>"
-                            "%s"
                             "</body></html>" % (VERSION, total, len(stats), body,
                                                 qr_svg(self._merged_url(), px=120),
-                                                html.escape(self._merged_url()),
-                                                self._install_commands_html()))
+                                                html.escape(self._merged_url())))
                         self._send(200, page, "text/html; charset=utf-8")
                     else:
                         self._send(200, json.dumps(
