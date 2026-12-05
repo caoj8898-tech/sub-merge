@@ -41,7 +41,7 @@ v1/v2 有个毛病：每加一台服务器、每换一次 CC 的临时隧道域�
 
 ## 装在哪台都行
 
-合并服务装在哪台 VPS 上都可以，DD（固定隧道 `dd.corg.cc.cd`）最
+合并服务装在哪台 VPS 上都可以，DD（固定隧道）最
 顺手，但不是必须。以后想换一台装，重新跑一遍 `install.sh`，再让
 各台 agent 改一下上报地址（`agent/install-agent.sh` 重新跑一次，
 传新的合并服务地址和上报密码），就迁过去了，总链接的域名跟着
@@ -72,7 +72,7 @@ TOKEN 和 REGISTER_TOKEN 是安装时自动生成的，存在
 
 ```bash
 # 在 CC / DD / Oracle 每台上分别跑（agent/ 文件夹一起传上去）：
-bash agent/install-agent.sh --merger-url https://dd.corg.cc.cd \
+bash agent/install-agent.sh --merger-url https://<你的合并服务域名> \
     --register-token <上面那个 REGISTER_TOKEN> [--name CC]
 # --name 可不填，不填就按订阅链接自动推导前缀（见下）
 ```
@@ -148,9 +148,9 @@ Worker 版规则相同：
 
 | 订阅 URL 长什么样 | 推导出的前缀 | 例子 |
 |---|---|---|
-| 域名 | 域名的第一段 | `https://dd.corg.cc.cd/<UUID>/sub` → `dd` |
-| 临时隧道域名 | 子域名前 12 个字符 | `https://age-unsigned-sail-tract.trycloudflare.com/...` → `age-unsigned` |
-| IP 直连 | IP 后两段 | `http://107.174.123.59:8080/<UUID>/sub` → `123.59` |
+| 域名 | 域名的第一段 | `https://dd.example.com/<UUID>/sub` → `dd` |
+| 临时隧道域名 | 子域名前 12 个字符 | `https://random-words-here.trycloudflare.com/...` → `random-words` |
+| IP 直连 | IP 后两段 | `http://203.0.113.59:8080/<UUID>/sub` → `113.59` |
 | IPv6 直连 | 最后一组 | `https://[2600:1f18::1]:8080/...` → `1` |
 | URL 填错 / 读不出来 | `server-1`、`server-2`……按顺序 | — |
 
@@ -222,7 +222,7 @@ POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务�
 
 ## 总链接长什么样
 
-- VPS 版（DD + 固定隧道）：`https://dd.corg.cc.cd/<TOKEN>/sub`
+- VPS 版（固定隧道）：`https://<你的合并服务域名>/<TOKEN>/sub`
 - Worker 版（自定义域名）：`https://sub.你的域名/<TOKEN>/sub`
 
 - `/<TOKEN>/sub`：合并后的 base64 订阅（客户端用的就是这个）；
@@ -243,7 +243,7 @@ POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务�
 靠四层（按客户端优先级，先有的先生效）：
 
 1. 订阅链接本身的 `#` 片段：
-   `https://dd.corg.cc.cd/<TOKEN>/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85`
+   `https://<你的合并服务域名>/<TOKEN>/sub#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85`
    （`%E5%90%88...` 就是“合并订阅”的 URL 编码）。v2rayNG、NekoBox、
    SagerNet 这类**不读响应头**的客户端，认的就是链接 `#` 后面这
    段；`#` 后面的内容发请求时自动去掉，服务器收不到，不影响拉取。

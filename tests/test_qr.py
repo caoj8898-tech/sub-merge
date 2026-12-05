@@ -59,14 +59,14 @@ def check(name, ok, extra=None):
 
 def main():
     texts = [
-        "https://dd.corg.cc.cd/De2dto9VBhWtdveLLy4TMP5snR1cnPwu/sub",
-        "https://dd.corg.cc.cd/De2dto9VBhWtdveLLy4TMP5snR1cnPwu/sub"
+        "https://sub.example.com/AbCdEfGhIjKlMnOpQrStUvWxYz012345/sub",
+        "https://sub.example.com/AbCdEfGhIjKlMnOpQrStUvWxYz012345/sub"
         "#%E5%90%88%E5%B9%B6%E8%AE%A2%E9%98%85",
         "HELLO WORLD",
         "https://example.com/a",
         "x" * 100,
-        "https://age-unsigned-sail-tract.trycloudflare.com/"
-        "De2dto9VBhWtdveLLy4TMP5snR1cnPwu/sub",
+        "https://random-words-here.trycloudflare.com/"
+        "AbCdEfGhIjKlMnOpQrStUvWxYz012345/sub",
     ]
     # Too long for version 6-L (> ~130 chars): no QR, page shows link only.
     check("too-long text returns no QR", qr_modules("x" * 200) is None)
