@@ -51,10 +51,14 @@ if [ -f "$CONF" ]; then
       # Minimal JSON escaping for the URL (plain URL: no quotes or
       # backslashes in practice, but escape them anyway).
       _esc="${_url//\\/\\\\}"; _esc="${_esc//\"/\\\"}"
+      # v3.8: token in the X-Register-Token header, not the URL
+      # (same change as register.sh; the merger still accepts the
+      # old /<TOKEN>/unregister form).
       if "$CURL" -fsS --max-time 10 -X POST \
           -H 'Content-Type: application/json' \
+          -H "X-Register-Token: $REGISTER_TOKEN" \
           -d "{\"url\":\"$_esc\"}" \
-          "$_merger/${REGISTER_TOKEN}/unregister" >/dev/null 2>&1; then
+          "$_merger/unregister" >/dev/null 2>&1; then
         echo "已从合并服务注销本机（源立即离开总订阅）。"
       else
         echo "注销上报没成功（合并服务可能够不着），源会在 15 分钟没上报后自动掉线，继续卸载。"

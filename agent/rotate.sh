@@ -34,7 +34,7 @@ cp "$INSTALLER" "$copy" || { echo "rotate: 复制安装脚本失败。"; exit 1;
 # does NOT match and leaves main in place).
 sed -i '/^main "\$@"$/d' "$copy"
 echo "正在生成新凭证..."
-if ! bash -c 'source "$1"; set +e; load_install_env || exit 1; OLD_UUID="$WIZ_UUID"; echo "旧 UUID: $OLD_UUID"; WIZ_UUID="$(make_uuid)"; echo "新 UUID: $WIZ_UUID"; TROJAN_PASSWORD="$(make_password 18)"; echo "Trojan 密码：已轮换（新密码不打印）"; save_install_env; printf "正在重写节点配置... "; for i in "${SELECTED_IDX[@]}"; do write_inbound "$i" "${PORT_FOR[$i]}" "$WIZ_UUID" "$WIZ_NODE_NAME" || exit 1; done; save_install_env; echo "ok"; write_nginx_conf 2>/dev/null || true; if [ "${WIZ_SUBSCRIBE:-no}" != "no" ]; then start_nginx_safe 2>/dev/null || true; fi; check_config || { echo "配置检查失败，凭证已写入但服务没重启。"; exit 1; }; export_list >/dev/null 2>&1 || exit 1' _ "$copy"; then
+if ! bash -c 'source "$1"; set +e; load_install_env || exit 1; OLD_UUID="$WIZ_UUID"; echo "旧 UUID: $OLD_UUID"; WIZ_UUID="$(make_uuid)"; TROJAN_PASSWORD="$(make_password 18)"; echo "Trojan 密码：已轮换（新密码不打印）"; save_install_env; printf "正在重写节点配置... "; for i in "${SELECTED_IDX[@]}"; do write_inbound "$i" "${PORT_FOR[$i]}" "$WIZ_UUID" "$WIZ_NODE_NAME" || exit 1; done; save_install_env; echo "ok"; write_nginx_conf 2>/dev/null || true; if [ "${WIZ_SUBSCRIBE:-no}" != "no" ]; then start_nginx_safe 2>/dev/null || true; fi; check_config || { echo "配置检查失败，凭证已写入但服务没重启。"; exit 1; }; export_list >/dev/null 2>&1 || exit 1' _ "$copy"; then
   rm -f "$copy"
   echo "rotate: 节点凭证轮换失败。"
   exit 1

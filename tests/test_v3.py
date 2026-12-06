@@ -167,8 +167,13 @@ def main():
         check("unnamed source gets auto prefix [0.1]",
               "[0.1] " in merged or "%5B0.1%5D" in merged, merged)
 
-        # 8. Unregister by UUID.
-        code, body = req("POST", reg + "/unregister", {"server_id": "uuid:uuid-unnamed"})
+        # 8. Unregister with the source URL (v3.8: a server_id-only
+        # unregister of a FRESH entry is refused — otherwise a leaked
+        # register token could delete a live server and re-register
+        # it pointing elsewhere. The real agent always unregisters
+        # with its URL; a stale entry may still be removed either way).
+        code, body = req("POST", reg + "/unregister",
+                         {"url": "http://127.0.0.1:26305/uuid-unnamed/sub"})
         check("unregister -> 200 removed", code == 200 and json.loads(body).get("removed") is True, body)
         code, body = req("GET", base + "/status")
         check("unregistered source gone from merge", json.loads(body)["total"] == 3)

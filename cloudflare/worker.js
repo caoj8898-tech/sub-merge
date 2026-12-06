@@ -8,7 +8,11 @@
  *   1. Cloudflare dashboard -> Workers and Pages -> Create -> Worker
  *      -> name it e.g. sub-merge -> Deploy -> Edit code -> paste this file
  *      -> Deploy.
- *   2. Settings -> Variables and Secrets -> Add variable:
+ *   2. Settings -> Variables and Secrets -> Add secret (v3.8: Secrets,
+ *      NOT plain Variables — TOKEN is the merged link's password and
+ *      SOURCES holds every server's subscription URL with UUIDs, so
+ *      both are credentials and must be encrypted at rest, not shown
+ *      in plain text to anyone with dashboard access):
  *        TOKEN   = a long random string (the merged link's password)
  *        SOURCES = JSON array, one entry per server, e.g.
  *      [{"name":"CC","url":"https://<try-domain>.trycloudflare.com/<UUID>/sub"},
@@ -203,7 +207,7 @@ export default {
     const token = (env.TOKEN || "").trim();
 
     if (!token) {
-      return new Response("sub-merge not configured: set the TOKEN variable in Worker Settings -> Variables.\n",
+      return new Response("sub-merge not configured: set the TOKEN secret in Worker Settings -> Variables and Secrets -> Secrets.\n",
         { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
 

@@ -6,3 +6,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /opt/sub-merge-agent/register.sh
+# v3.8 hardening (no behaviour change): the agent only reads configs
+# and writes /tmp response files. No User= change: rotate.sh restarts
+# sing-box via systemctl and rewrites /etc/sing-box, so a nobody
+# user would break it. No PrivateTmp: a failed run's response file
+# in /tmp is the post-mortem (it is 0600 since v3.8).
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true

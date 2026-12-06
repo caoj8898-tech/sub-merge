@@ -181,8 +181,12 @@ def main():
                         fake["agent_dir"], "uninstall-agent.sh"))
 
     def unregister_called(tmp):
+        # v3.8: the token travels in the X-Register-Token header,
+        # not in the URL — the bare /unregister path plus the header
+        # is the new shape (old agents still use the URL form).
         log = read_log(tmp, "curl.log")
-        return (("https://merger.example.com/reg-test-token-123/unregister" in log)
+        return (("https://merger.example.com/unregister" in log)
+                and ("X-Register-Token: reg-test-token-123" in log)
                 and ("https://test.example.com/aaaaaaaa-1111-2222-3333-444444444444/sub/v2rayn" in log))
 
     def nginx_clean(fake):

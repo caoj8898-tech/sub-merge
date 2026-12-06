@@ -156,9 +156,10 @@ main "$@"
         check("agent re-registered with the new UUID",
               ("register %s" % new_uuid) in read_log("register.log"),
               read_log("register.log"))
-        check("old and new UUID printed, Trojan rotation noted (no password value)",
+        check("old UUID printed, new UUID NOT printed (v3.8: the new UUID goes to the journal via the timer), Trojan rotation noted (no password value)",
               ("旧 UUID: %s" % OLD_UUID) in text
-              and ("新 UUID: %s" % new_uuid) in text
+              and ("新 UUID: %s" % new_uuid) not in text
+              and "新 UUID:" not in text
               and "Trojan 密码：已轮换" in text
               and NEW_TROJAN not in text and OLD_TROJAN not in text,
               text[-2000:])

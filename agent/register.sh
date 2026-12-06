@@ -15,6 +15,11 @@
 # Env overrides (for testing): SB_INSTALL_ENV, AGENT_CONF,
 # AGENT_INCLUDE_FILE.
 set -u
+# v3.8: the register response file can hold the server's URL (with
+# its UUID) — keep everything this script creates 0600. curl -o
+# preserves an existing file's mode, so the files are also chmod'ed
+# after each run (see main()).
+umask 077
 SB_INSTALL_ENV="${SB_INSTALL_ENV:-/etc/sing-box/install.env}"
 AGENT_CONF="${AGENT_CONF:-/etc/sub-merge-agent.conf}"
 AGENT_INCLUDE_FILE="${AGENT_INCLUDE_FILE:-/etc/sub-merge-agent.include}"
@@ -182,26 +187,62 @@ main() {
   fi
   # The merger verifies the URL serves nodes before accepting it;
   # a 400 here means the URL is wrong (tunnel down / subscribe off).
+  # v3.8: the register token travels in the X-Register-Token header,
+  # not in the URL — a token in the URL lands in the nginx access
+  # log and the merger's journal on every report. The merger still
+  # accepts the old /<TOKEN>/register form (old agents keep working).
   if [ "$local_merger" = "1" ]; then
     via="Unix socket"
     echo "sub-merge-agent: merger is on this server, registering via its Unix socket"
     code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
       --max-time 10 --unix-socket "$sock" -X POST \
       -H 'Content-Type: application/json' \
+      -H "X-Register-Token: $REGISTER_TOKEN" \
       -d "$payload" \
-      "http://localhost/${REGISTER_TOKEN}/register" 2>/tmp/sub-merge-register.err || echo 000)"
+      "http://localhost/register" 2>/tmp/sub-merge-register.err || echo 000)"
   else
     via="public URL ($merger_host)"
     code="$(curl -fsS -o /tmp/sub-merge-register.out -w '%{http_code}' \
       --max-time 10 -X POST \
       -H 'Content-Type: application/json' \
+      -H "X-Register-Token: $REGISTER_TOKEN" \
       -d "$payload" \
-      "${MERGER_URL%/}/${REGISTER_TOKEN}/register" 2>/tmp/sub-merge-register.err || echo 000)"
+      "${MERGER_URL%/}/register" 2>/tmp/sub-merge-register.err || echo 000)"
   fi
+  # The response file can hold the server URL (with UUID); a previous
+  # run may have created it 0644 — force 0600 every time.
+  chmod 600 /tmp/sub-merge-register.out /tmp/sub-merge-register.err 2>/dev/null || true
   if [ "$code" = "200" ] && grep -q '"ok": *true' /tmp/sub-merge-register.out 2>/dev/null; then
     echo "sub-merge-agent: registered $url"
     if [ -f "$AGENT_INCLUDE_FILE" ] && [ -s "$AGENT_INCLUDE_FILE" ]; then
       echo "sub-merge-agent: 只并入已选的 $(grep -c . "$AGENT_INCLUDE_FILE") 个节点（其余节点不进合并订阅）"
+    fi
+    # v3.8 REGISTER_TOKEN rotation (menu option 6 on the merger host):
+    # the merger rotated the token and this report still used the old
+    # one — the response carries the current token. Save it (same
+    # file format install-agent.sh writes, still 0600) so the next
+    # report authenticates with the new token. Do this BEFORE the
+    # rotate check below: rotate.sh re-registers at its end, and that
+    # nested run deletes the response file. If the write fails the
+    # old token still works until the grace window ends, and the
+    # next report hands the new token over again.
+    _new_token="$(python3 -c "import json,sys; print(json.load(open('/tmp/sub-merge-register.out')).get('register_token') or '')" 2>/dev/null)"
+    if [ -n "$_new_token" ] && [ "$_new_token" != "$REGISTER_TOKEN" ]; then
+      if cat > "$AGENT_CONF" <<EOF
+# sub-merge agent config — created by install-agent.sh. The register token
+# is a secret: it lets this server add itself to the merged subscription.
+MERGER_URL="$MERGER_URL"
+REGISTER_TOKEN="$_new_token"
+NAME="$NAME"
+PREFIX="$PREFIX"
+EOF
+      then
+        chmod 600 "$AGENT_CONF"
+        REGISTER_TOKEN="$_new_token"
+        echo "sub-merge-agent: 注册密钥已更新（合并服务换了新密钥），下次上报用新密钥。"
+      else
+        echo "sub-merge-agent: WARNING: 注册密钥更新失败（$AGENT_CONF 写不了），下次上报会再拿到新密钥。"
+      fi
     fi
     # v3.4 one-click rotate all: the merger flagged this server for
     # a credential rotation (menu option 3 on the merger host).

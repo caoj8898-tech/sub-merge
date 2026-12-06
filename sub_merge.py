@@ -56,7 +56,9 @@ Run:  python3 sub_merge.py --config config.json
 Config: see config.example.json. Never commit a config with real URLs.
 """
 import base64
+import hmac
 import html
+import ipaddress
 import json
 import os
 import re
@@ -68,9 +70,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.7 (2026.12.05)"
+VERSION = "v3.8 (2026.12.06)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): the Profile-Title HTTP header below
 # carries it in base64: form (headers must stay ASCII) for
@@ -105,6 +109,21 @@ _PROFILE_HEADERS = [
 ]
 DEFAULT_CONFIG = "config.json"
 DEFAULT_SOCKET = "/run/sub-merge/sub-merge.sock"
+
+# v3.8 security limits (hard caps, not user settings — changing them
+# needs a code change, so a leaked REGISTER_TOKEN cannot raise them):
+# at most this many registered sources in the merge; per-IP register /
+# unregister attempts per minute; per-connection socket inactivity
+# timeout; largest subscription body accepted from a source.
+MAX_SOURCES = 16
+RATE_LIMIT_PER_MINUTE = 30
+RATE_LIMIT_WINDOW = 60
+SOCKET_TIMEOUT = 30
+MAX_SUB_BYTES = 1000000
+# How long a rotated-away REGISTER_TOKEN keeps working so agents can
+# pick up the new one on their next report (menu option 6). After
+# this, the old token is refused outright.
+REGISTER_TOKEN_GRACE_SECONDS = 86400
 
 # Ports the merger must never pick when auto-selecting a TCP port:
 # s-ui's xray inbounds live in 20390-29023 (25900 is inside that range),
@@ -697,6 +716,70 @@ def valid_sub_url(url):
         "v2rayn", "auto", "clash", "sing-box", "shadowrocket", "throne"))
 
 
+def _source_host_allowed(url):
+    """SSRF guard for source URLs (v3.8).
+
+    Rejects hosts that are private / reserved / link-local IPs
+    (10/8, 172.16/12, 192.168/16, 169.254/16 incl. cloud metadata,
+    0.0.0.0, ...). A hostname is resolved and EVERY resolved address
+    must be global; a DNS failure does not block here — the fetch
+    itself fails then, exactly as before. Loopback (127/8, ::1,
+    "localhost") is allowed: that is the local self-register case.
+    Returns True when the host may be fetched.
+    """
+    try:
+        host = urllib.parse.urlparse(url).hostname
+    except Exception:
+        return False
+    if not host:
+        return False
+    host_l = host.lower()
+    if host_l == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_loopback or ip.is_global)
+    except ValueError:
+        pass  # a hostname: resolve it below
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return True
+    addrs = []
+    for info in infos:
+        try:
+            addrs.append(ipaddress.ip_address(info[4][0]))
+        except ValueError:
+            continue
+    if not addrs:
+        return True
+    return all(a.is_loopback or a.is_global for a in addrs)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects when fetching a source (v3.8).
+
+    valid_sub_url only checks the URL the agent reported; a redirect
+    could otherwise send the merger's fetch to an internal address
+    (SSRF) or a different subscription. A redirected source is
+    rejected outright — sources are expected to serve directly.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code,
+            "redirect refused (source URLs must serve directly)",
+            headers, fp)
+
+
+def _redact(text, secrets):
+    """Replace every secret in a log line with *** (v3.8)."""
+    for s in secrets:
+        if s:
+            text = text.replace(s, "***")
+    return text
+
+
 class Merger:
     def __init__(self, config):
         self.config = config
@@ -712,6 +795,7 @@ class Merger:
         self.lock = threading.Lock()
         self.cached = None  # (fetched_at, merged_b64, merged_plain, stats)
         self.registry, self.rotate_pending = self._load_registry()
+        self._rl = {}  # rate-limit buckets: ip -> (window_start, count)
 
     # -- registry (auto-registered sources, persisted on disk) --
     def _load_registry(self):
@@ -749,6 +833,11 @@ class Merger:
                 json.dump({"sources": list(self.registry.values()),
                            "rotate_pending": sorted(self.rotate_pending)},
                           f, ensure_ascii=False, indent=2)
+            # v3.8: the registry holds every server's subscription URL
+            # (with UUIDs) — it must stay 0600. os.replace keeps the
+            # tmp file's mode, so chmod BEFORE the replace; a bare
+            # open() would otherwise leave it 0644 under umask 022.
+            os.chmod(tmp, 0o600)
             os.replace(tmp, self.registry_path)
         except OSError as e:
             print("WARNING: could not save registry %s: %s"
@@ -817,6 +906,70 @@ class Merger:
             del self.registry[sid]
         return bool(dead)
 
+    def check_rate_limit(self, ip):
+        """Per-IP register/unregister rate limit (v3.8).
+
+        RATE_LIMIT_PER_MINUTE attempts per RATE_LIMIT_WINDOW seconds
+        per client IP ("unix" for requests that arrived over the
+        Unix socket, i.e. via nginx). Legit agents report once per
+        5 minutes, so 30/min leaves ample headroom. Returns True
+        when the attempt is allowed. Thread-safe (uses self.lock).
+        """
+        now = time.time()
+        with self.lock:
+            win_start, count = self._rl.get(ip, (now, 0))
+            if now - win_start >= RATE_LIMIT_WINDOW:
+                win_start, count = now, 0
+            if count >= RATE_LIMIT_PER_MINUTE:
+                return False
+            self._rl[ip] = (win_start, count + 1)
+            if len(self._rl) > 64:
+                for k in [k for k, (s, _) in self._rl.items()
+                          if now - s >= RATE_LIMIT_WINDOW * 2]:
+                    del self._rl[k]
+            return True
+
+    def register_token_candidates(self):
+        """(current, previous-or-None) REGISTER_TOKENs (v3.8).
+
+        Menu option 6 rotates the token: the old one stays valid for
+        REGISTER_TOKEN_GRACE_SECONDS so agents still reporting with
+        it can be handed the new one in their next register response.
+        After the grace window the old token is refused outright.
+        A previous token with no rotation timestamp recorded is
+        honored (operator-set by hand).
+        """
+        cur = (self.config.get("register_token") or "").strip()
+        prev = (self.config.get("previous_register_token") or "").strip()
+        if not prev or prev == cur:
+            return cur, None
+        grace = int(self.config.get("register_token_grace_seconds",
+                                    REGISTER_TOKEN_GRACE_SECONDS))
+        try:
+            rotated_at = float(
+                self.config.get("register_token_rotated_at") or 0)
+        except (TypeError, ValueError):
+            rotated_at = 0
+        if rotated_at and time.time() - rotated_at > grace:
+            return cur, None
+        return cur, prev
+
+    def check_register_token(self, presented):
+        """Constant-time REGISTER_TOKEN check (v3.8).
+
+        Returns (accepted, used_previous). used_previous tells the
+        handler to hand the agent the current token in its response,
+        so it can rewrite its own config and re-report with it.
+        """
+        if not presented:
+            return False, False
+        cur, prev = self.register_token_candidates()
+        if cur and hmac.compare_digest(presented, cur):
+            return True, False
+        if prev and hmac.compare_digest(presented, prev):
+            return True, True
+        return False, False
+
     def register_source(self, data):
         """Validate + upsert one auto-registered source.
 
@@ -837,15 +990,55 @@ class Merger:
         url = (data.get("url") or "").strip()
         if not valid_sub_url(url):
             raise ValueError("bad subscription URL: %r" % url[:120])
+        if not _source_host_allowed(url):
+            raise ValueError(
+                "source host not allowed (private/reserved address): %r"
+                % (urllib.parse.urlparse(url).hostname or "")[:80])
         # Verify before accepting: a typo'd URL must never enter the merge.
         links = self.fetch_source({"url": url})
         now = time.time()
         sid = server_id_for_url(url)
+        new_host = (urllib.parse.urlparse(url).hostname or "").lower()
         with self.lock:
             # Pick up flags written by --request-rotate-all (a
             # separate process) since this server started.
             self._reload_rotate_pending()
             old = self.registry.get(sid, {})
+            # v3.8 host pinning: the first registration records the
+            # URL's host; afterwards only the SAME host may update
+            # this server_id. A different host for a FRESH entry is
+            # refused and logged — that is the impersonation shape
+            # (a leaked REGISTER_TOKEN alone must not let anyone
+            # point an existing server at their own subscription).
+            # A different host is accepted only once the old entry
+            # has gone stale (no report for stale_seconds): that is
+            # how a real tunnel-domain change recovers on its own,
+            # at most stale_seconds after the change, with no manual
+            # step. Entries written before v3.8 have no host recorded
+            # yet — the first v3.8 report pins it, no gate applied.
+            old_host = (old.get("host") or "").lower()
+            if old and old_host and new_host != old_host:
+                age = now - float(old.get("last_seen", 0))
+                if age <= self.stale_seconds:
+                    print("WARNING: refusing register for %s: host changed "
+                          "%s -> %s while the old entry is still fresh "
+                          "(last report %ds ago)" % (sid, old_host, new_host,
+                                                    int(age)), flush=True)
+                    raise ValueError(
+                        "host changed for this server (was %s, now %s) — "
+                        "wait for the old entry to go stale or remove it "
+                        "from the registry first" % (old_host, new_host))
+                print("WARNING: register for %s changes host %s -> %s "
+                      "after the old entry went stale (%ds silent)"
+                      % (sid, old_host, new_host,
+                         int(age)), flush=True)
+            # v3.8 source cap: a leaked REGISTER_TOKEN must not be
+            # able to flood the registry with fake sources (each one
+            # costs a fetch on every merge). Updates to an existing
+            # server_id do not count against the cap.
+            if not old and len(self.registry) >= MAX_SOURCES:
+                raise ValueError(
+                    "too many registered sources (max %d)" % MAX_SOURCES)
             eff_name = (data.get("name") or old.get("name") or "").strip() or sid
             # Was this name previously registered under a different
             # UUID? If so, the agent rotated and this re-report is
@@ -863,6 +1056,7 @@ class Merger:
             entry = {
                 "server_id": sid,
                 "url": url,
+                "host": new_host,  # v3.8: pinned at first registration
                 "name": (data.get("name") or old.get("name") or "").strip(),
                 "prefix": (data.get("prefix") or old.get("prefix") or "").strip(),
                 "hostname": (data.get("hostname") or old.get("hostname") or "").strip(),
@@ -899,6 +1093,30 @@ class Merger:
         if not sid:
             raise ValueError("need server_id or url")
         with self.lock:
+            entry = self.registry.get(sid)
+            if entry is not None:
+                # v3.8: unregister is gated the same way as register —
+                # otherwise a leaked REGISTER_TOKEN could delete a
+                # real server and re-register it pointing elsewhere.
+                # The agent always unregisters with its own URL; a
+                # server_id-only unregister of a FRESH entry is
+                # refused. A stale entry (or one written before v3.8
+                # with no host pinned) may be removed either way.
+                age = time.time() - float(entry.get("last_seen", 0))
+                if age <= self.stale_seconds:
+                    url = (data.get("url") or "").strip()
+                    pinned = (entry.get("host") or "").lower()
+                    if url:
+                        host = (urllib.parse.urlparse(url).hostname
+                                or "").lower()
+                        if pinned and host != pinned:
+                            raise ValueError(
+                                "host changed for this server — "
+                                "unregister refused")
+                    elif pinned:
+                        raise ValueError(
+                            "unregister needs the source URL while "
+                            "the entry is still fresh")
             removed = self.registry.pop(sid, None) is not None
             if removed:
                 self._save_registry()
@@ -946,11 +1164,32 @@ class Merger:
 
     def fetch_source(self, src):
         url = src["url"]
+        if not _source_host_allowed(url):
+            raise RuntimeError(
+                "source host not allowed (private/reserved address)")
+        if urllib.parse.urlparse(url).scheme == "http":
+            # v3.8: plain http means the UUID and node credentials
+            # travel unencrypted — say so in the log (host only, the
+            # URL itself holds the UUID and must never be logged).
+            # stderr, not stdout: --list-nodes prints machine-parsed
+            # node names on stdout and must stay clean.
+            print("WARNING: fetching source %s over plain http:// "
+                  "(no TLS: UUIDs and node credentials travel "
+                  "unencrypted — prefer the tunnel https:// URL)"
+                  % (urllib.parse.urlparse(url).hostname or "?"),
+                  flush=True, file=sys.stderr)
         req = urllib.request.Request(url, headers={"User-Agent": "sub-merge/3.0"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        # v3.8: no redirects (a redirect could send this fetch to an
+        # internal address), and read at most 1MB + 1 byte — anything
+        # bigger is rejected instead of being held in memory.
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(req, timeout=self.timeout) as resp:
             if resp.status != 200:
                 raise RuntimeError("HTTP %s" % resp.status)
-            body = resp.read()
+            body = resp.read(MAX_SUB_BYTES + 1)
+        if len(body) > MAX_SUB_BYTES:
+            raise RuntimeError("subscription too large (>%d bytes)"
+                               % MAX_SUB_BYTES)
         links = decode_sub_body(body)
         if not links:
             raise RuntimeError("empty subscription (no node links decoded)")
@@ -970,12 +1209,43 @@ class Merger:
             all_links = []
             seen = set()
             resolved, stale = self.active_sources()
-            for entry in resolved:
+            # v3.8: fetch sources in parallel (was serial, one 8s
+            # timeout each — a few slow sources stalled every merge).
+            # Results are collected first and processed below in the
+            # original source order, so the merged output is byte-for-
+            # byte what the serial version produced. Total cap 30s:
+            # a source that is still fetching then counts as failed.
+            fetched = {}
+            if resolved:
+                def _do(entry):
+                    try:
+                        return (True, self.fetch_source(entry["src"]))
+                    except Exception as e:  # noqa: BLE001 - per-source
+                        return (False, e)
+                workers = min(8, len(resolved))
+                deadline = time.time() + 30
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = [ex.submit(_do, e) for e in resolved]
+                    for i, fut in enumerate(futs):
+                        remain = deadline - time.time()
+                        if remain <= 0:
+                            fetched[i] = (False, RuntimeError(
+                                "fetch timed out (30s total cap)"))
+                            continue
+                        try:
+                            fetched[i] = fut.result(timeout=remain)
+                        except FuturesTimeout:
+                            fetched[i] = (False, RuntimeError(
+                                "fetch timed out (30s total cap)"))
+            for idx, entry in enumerate(resolved):
                 src = entry["src"]
                 prefix = entry["prefix"]
                 name = entry["name"]
                 try:
-                    links = self.fetch_source(src)
+                    ok, res = fetched[idx]
+                    if not ok:
+                        raise res
+                    links = res
                     kept_links, missing = _apply_include(
                         links, src.get("include"))
                     kept = 0
@@ -1095,6 +1365,9 @@ def load_config(path):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({k: v for k, v in cfg.items()
                        if not k.startswith("_")}, f, indent=2)
+        # v3.8: the config holds both tokens — keep it 0600 (see
+        # _save_registry for why the chmod goes before the replace).
+        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     if cfg.get("token") == cfg.get("register_token"):
         raise SystemExit("config %s: token and register_token must differ "
@@ -1140,8 +1413,12 @@ def make_server(cfg, handler):
     """Bind the merger, auto-picking a free port on TCP conflict.
 
     Unix socket: stale socket file is removed first; the socket is
-    chmod 0666 so nginx (www-data) can proxy to it. No TCP port is
-    used at all, so sing-box / s-ui nodes can never collide with it.
+    chmod 0660 owned by group www-data so nginx can proxy to it
+    (v3.8 — was 0666, world-writable). If the www-data group does
+    not exist on this system the socket stays 0666 and a warning is
+    logged, so the proxy never breaks on a non-Debian host. No TCP
+    port is used at all, so sing-box / s-ui nodes can never collide
+    with it.
     TCP: try the configured port, then +1..+10, then 49152..49251
     (dynamic range — nodes never live there, and the reserved
     s-ui range 20390-29023 is skipped outright). Returns
@@ -1157,9 +1434,16 @@ def make_server(cfg, handler):
             pass
         server = ThreadingUnixServer(path, handler)
         try:
-            os.chmod(path, 0o666)
-        except OSError:
-            pass
+            import grp
+            os.chown(path, -1, grp.getgrnam("www-data").gr_gid)
+            os.chmod(path, 0o660)
+        except Exception as e:
+            try:
+                os.chmod(path, 0o666)
+            except OSError:
+                pass
+            print("WARNING: could not restrict socket to www-data "
+                  "(0660): %s — keeping 0666" % e, flush=True)
         return server, "unix:%s" % path
     _, host, preferred = kind
     candidates = [preferred]
@@ -1191,10 +1475,34 @@ def make_server(cfg, handler):
 def make_handler(merger, token, register_token):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # v3.8: drop idle connections instead of letting one slow
+        # client hold a thread forever (DoS guard).
+        request_timeout = SOCKET_TIMEOUT
+
+        def setup(self):
+            self.request.settimeout(self.request_timeout)
+            super().setup()
 
         def log_message(self, fmt, *args):  # keep stdout clean
+            try:
+                msg = fmt % args
+            except Exception:
+                msg = fmt
+            # v3.8: the request line holds the URL, and the URL holds
+            # a token — never write either token to the journal.
+            cur, prev = merger.register_token_candidates()
+            msg = _redact(msg, (token, register_token, cur, prev))
             sys.stderr.write("[%s] %s\n" % (
-                time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
+                time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+
+        def _client_ip(self):
+            """Client key for rate limiting: peer IP on TCP, "unix"
+            for requests that arrived over the Unix socket (via
+            nginx — there is no peer IP on a socket)."""
+            addr = self.client_address
+            if isinstance(addr, tuple) and addr:
+                return str(addr[0])
+            return "unix"
 
         def _send(self, code, body, ctype, extra_headers=None):
             data = body.encode("utf-8") if isinstance(body, str) else body
@@ -1229,10 +1537,33 @@ def make_handler(merger, token, register_token):
             self._handle_post()
 
         def _handle_post(self):
+            # v3.8: rate-limit first, so a flood cannot even reach
+            # the token check (and cannot be used to guess tokens).
+            if not merger.check_rate_limit(self._client_ip()):
+                self._send(429, "rate limited\n",
+                           "text/plain; charset=utf-8")
+                return
             path = urllib.parse.urlparse(self.path).path
             parts = [p for p in path.split("/") if p]
-            if len(parts) != 2 or parts[0] != register_token \
-                    or parts[1] not in ("register", "unregister"):
+            # v3.8: the register token may arrive in the
+            # X-Register-Token header (new agents) or in the URL
+            # path (old agents — kept for compatibility). A bare
+            # /register or /unregister path needs the header.
+            presented = (self.headers.get("X-Register-Token") or "")
+            action = None
+            if len(parts) == 2 and parts[1] in ("register", "unregister"):
+                presented = presented or parts[0]
+                action = parts[1]
+            elif len(parts) == 1 and parts[0] in ("register", "unregister"):
+                action = parts[0]
+            if action is None:
+                self._send(403, "forbidden\n", "text/plain; charset=utf-8")
+                return
+            # v3.8: constant-time token comparison, and a rotated-away
+            # token is still accepted inside its grace window (the
+            # agent is handed the current token in the response).
+            ok, used_previous = merger.check_register_token(presented)
+            if not ok:
                 self._send(403, "forbidden\n", "text/plain; charset=utf-8")
                 return
             try:
@@ -1252,7 +1583,7 @@ def make_handler(merger, token, register_token):
                            "text/plain; charset=utf-8")
                 return
             try:
-                if parts[1] == "register":
+                if action == "register":
                     entry, rotate_requested = merger.register_source(data)
                     resp = {"ok": True, "server_id": entry["server_id"],
                             "url": entry["url"],
@@ -1266,6 +1597,13 @@ def make_handler(merger, token, register_token):
                         # old agent (which ignores unknown keys)
                         # behaves exactly as before.
                         resp["rotate"] = True
+                    if used_previous:
+                        # v3.8 (menu option 6 rotated the token):
+                        # this agent is still on the old token —
+                        # hand it the current one so it can rewrite
+                        # its own config and re-report with it.
+                        resp["register_token"] = merger.config.get(
+                            "register_token", "")
                     self._send(200, json.dumps(resp, ensure_ascii=False),
                                "application/json; charset=utf-8")
                 else:
@@ -1283,24 +1621,16 @@ def make_handler(merger, token, register_token):
         def _handle(self):
             path = urllib.parse.urlparse(self.path).path
             if path == "/":
-                b64, plain, stats = merger.merged()
-                total = len([ln for ln in plain.splitlines() if ln.strip()])
-                rows = "".join(
-                    "<li>[%s] %s：%s</li>" % (
-                        html.escape(s["prefix"]), html.escape(s["name"]),
-                        html.escape(stat_summary(s)))
-                    for s in stats)
-                page = (
-                    "<html><head><meta charset=utf-8><title>sub-merge %s</title></head>"
-                    "<body><h1>sub-merge 合并订阅</h1>"
-                    "<p>合并节点总数：<b>%d</b></p><ul>%s</ul>"
-                    "<p>在客户端里添加合并订阅：<code>/&lt;TOKEN&gt;/sub</code>（base64）"
-                    "或 <code>/&lt;TOKEN&gt;/sub.txt</code>（明文，一行一个节点）。</p>"
-                    "</body></html>" % (VERSION, total, rows))
-                self._send(200, page, "text/html; charset=utf-8")
+                # v3.8: the old homepage fetched the whole merge and
+                # listed every server's name and node count with no
+                # token at all. Now it answers only that the service
+                # is up — the status page (behind the token) still
+                # has the per-server detail.
+                self._send(200, "服务正常\n", "text/plain; charset=utf-8")
                 return
             parts = [p for p in path.split("/") if p]
-            if len(parts) == 2 and parts[0] == token and parts[1] in ("sub", "sub.txt", "status", "qr"):
+            if len(parts) == 2 and hmac.compare_digest(parts[0], token) \
+                    and parts[1] in ("sub", "sub.txt", "status", "qr"):
                 if parts[1] == "qr":
                     svg = qr_svg(self._merged_url(), px=240)
                     if not svg:
@@ -1475,9 +1805,14 @@ def main():
     server, listen_desc = make_server(
         cfg, make_handler(merger, token, cfg["register_token"]))
     print("sub-merge %s listening on %s" % (VERSION, listen_desc), flush=True)
-    print("merged subscription: %s/%s/sub" % (listen_desc, token), flush=True)
+    # v3.8: startup lines go to the journal — print only the first
+    # 4 chars of each token, never the full value. The full tokens
+    # are in /etc/sub-merge/config.json (0600) and in the install
+    # output's SAVE THESE block, which reads them from the config.
+    print("merged subscription: %s/%s/sub" % (
+        listen_desc, token[:4] + "..."), flush=True)
     print("register endpoint: %s/%s/register (agent secret, never public)"
-          % (listen_desc, cfg["register_token"]), flush=True)
+          % (listen_desc, cfg["register_token"][:4] + "..."), flush=True)
     resolved, stale = merger.active_sources()
     print("sources: %s" % ", ".join(
         "[%s] %s (%s, %s)" % (e["prefix"], e["name"], e["derived_from"],

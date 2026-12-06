@@ -12,6 +12,15 @@ ExecStart=/usr/bin/python3 /opt/sub-merge/sub_merge.py --config /etc/sub-merge/c
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
+# v3.8 hardening (no behaviour change): /usr and /boot read-only —
+# the merger only writes /etc/sub-merge (config, registry) and its
+# socket in /run/sub-merge. /home is off-limits entirely, and /tmp is
+# private to this service. No User= change: the service must read
+# the 0600 root-owned config, so a nobody user would break it (see
+# README security notes).
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

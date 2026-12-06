@@ -182,9 +182,12 @@ def main():
         line = agent_lines[0] if agent_lines else ""
         plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
         check("agent line is the full one-liner (download + install)",
-              plain.startswith("rm -rf /tmp/sub-merge-main && curl -fsSL "
+              plain.startswith("rm -rf /tmp/sub-merge-main "
+                              "/tmp/sub-merge-main.tar.gz && curl -fsSL "
                               "https://github.com/caoj8898-tech/sub-merge/archive/"
-                              "refs/heads/main.tar.gz | tar xz -C /tmp && "
+                              "refs/heads/main.tar.gz -o /tmp/sub-merge-main.tar.gz && "
+                              "mkdir -p /tmp/sub-merge-main && tar xz -C /tmp/sub-merge-main "
+                              "--strip-components=1 -f /tmp/sub-merge-main.tar.gz && "
                               "cd /tmp/sub-merge-main && "
                               "bash agent/install-agent.sh"),
               line)

@@ -2,7 +2,15 @@
 # sub-merge nginx-apply.sh — (re)insert the merger's nginx locations into
 # the sing-box nginx server block (/etc/nginx/conf.d/sing-box-sub.conf).
 #
-# Usage: bash nginx-apply.sh <TOKEN> <REGISTER_TOKEN>
+# Usage: bash nginx-apply.sh <TOKEN> <REGISTER_TOKEN> [PREV_REGISTER_TOKEN]
+#
+# PREV_REGISTER_TOKEN (v3.8, optional): the rotated-away register
+# token, still valid during its 24h grace window (menu option 6).
+# Its register/unregister locations are added alongside the new
+# ones so old-token agents can still reach the merger through the
+# tunnel while they pick up the new token; the merger itself
+# enforces the grace expiry. Omit it and only the current token's
+# locations are installed.
 #
 # Why a separate script: the merger's locations MUST live inside the
 # sing-box server block (a bare `location` in its own conf.d file is
@@ -24,8 +32,9 @@
 set -euo pipefail
 TOKEN="${1:-}"
 REGISTER_TOKEN="${2:-}"
+PREV_REGISTER_TOKEN="${3:-}"
 [ -n "$TOKEN" ] && [ -n "$REGISTER_TOKEN" ] || {
-  echo "usage: $0 <TOKEN> <REGISTER_TOKEN>"; exit 1; }
+  echo "usage: $0 <TOKEN> <REGISTER_TOKEN> [PREV_REGISTER_TOKEN]"; exit 1; }
 NGX_CONF="${NGX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
 if [ ! -f "$NGX_CONF" ]; then
   echo "WARNING: $NGX_CONF not found — skipping nginx proxy."
@@ -34,14 +43,18 @@ if [ ! -f "$NGX_CONF" ]; then
   exit 2
 fi
 cp -n "$NGX_CONF" "$NGX_CONF.bak-sub-merge" 2>/dev/null || true
-python3 - "$NGX_CONF" "$TOKEN" "$REGISTER_TOKEN" <<'PYEOF'
+python3 - "$NGX_CONF" "$TOKEN" "$REGISTER_TOKEN" "$PREV_REGISTER_TOKEN" <<'PYEOF'
 import sys
 path, token, reg = sys.argv[1], sys.argv[2], sys.argv[3]
+prev = sys.argv[4] if len(sys.argv) > 4 else ""
 def loc_block(p, extra=""):
+    # v3.8: access_log off — the request URI holds a token, and the
+    # nginx access log would otherwise record it on every request.
     return ("    location = %s {\n"
             "        proxy_pass http://unix:/run/sub-merge/sub-merge.sock;\n"
             "        proxy_set_header Host $http_host;\n"
-            "        proxy_http_version 1.1;\n%s    }\n" % (p, extra))
+            "        proxy_http_version 1.1;\n"
+            "        access_log off;\n%s    }\n" % (p, extra))
 loc = ("    # sub-merge: proxy through the existing Argo tunnel.\n"
        "    # Upstream is the Unix socket — no TCP port involved.\n"
        "    # Exact paths only: a regex here would also match sing-box\n"
@@ -51,7 +64,19 @@ loc = ("    # sub-merge: proxy through the existing Argo tunnel.\n"
        + loc_block("/%s/status" % token)
        + loc_block("/%s/qr" % token)
        + loc_block("/%s/register" % reg, "        client_max_body_size 16k;\n")
-       + loc_block("/%s/unregister" % reg, "        client_max_body_size 16k;\n"))
+       + loc_block("/%s/unregister" % reg, "        client_max_body_size 16k;\n")
+       # v3.8: bare /register and /unregister take the token in the
+       # X-Register-Token header instead of the URL (new agents).
+       # The merger still 403s without a valid token, so these paths
+       # grant nothing by themselves.
+       + loc_block("/register", "        client_max_body_size 16k;\n")
+       + loc_block("/unregister", "        client_max_body_size 16k;\n"))
+if prev and prev != reg:
+    # Rotated-away token, still inside its grace window: keep its
+    # locations so old-token agents can reach the merger until they
+    # pick up the new token (the merger enforces the expiry).
+    loc += (loc_block("/%s/register" % prev, "        client_max_body_size 16k;\n")
+            + loc_block("/%s/unregister" % prev, "        client_max_body_size 16k;\n"))
 with open(path, encoding="utf-8") as f:
     lines = f.readlines()
 # Remove any earlier sub-merge block (old regex or old tokens) first,

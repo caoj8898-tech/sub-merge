@@ -2,7 +2,16 @@ name = "sub-merge"
 main = "worker.js"
 compatibility_date = "2026-12-05"
 
-# Variables are set in the dashboard (Settings -> Variables), not here:
+# Secrets, NOT plain Variables (v3.8): TOKEN holds the merged link's
+# password and SOURCES holds every server's subscription URL (with
+# UUIDs) — both are credentials, so they belong in Secrets (encrypted
+# at rest, hidden in the dashboard), not Variables (shown in plain
+# text to anyone with dashboard access). Set them with:
+#   wrangler secret put TOKEN
+#   wrangler secret put SOURCES
+# or in the dashboard: Settings -> Variables and Secrets -> Secrets.
+# (The Worker reads them as env.TOKEN / env.SOURCES either way —
+# no code change was needed, only where they are stored.)
 #   TOKEN   - long random string, the merged link's password
 #   SOURCES - JSON array of {"name": "...", "url": "https://.../<UUID>/sub"}
 #             name is optional; without it the prefix is auto-derived

@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.7 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.8 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -47,6 +47,15 @@ CONF_DIR="/etc/sub-merge"
 # Env overrides (for tests): INSTALL_ENV, INSTALL_NGINX_CONF.
 INSTALL_ENV="${INSTALL_ENV:-/etc/sing-box/install.env}"
 INSTALL_NGINX_CONF="${INSTALL_NGINX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
+# v3.8: SHA-256 of the release tarball, verified by the agent
+# one-liner printed at the end before it extracts anything. Fill it
+# in right after pushing a release — the hash only exists once the
+# commit is on GitHub:
+#   curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | sha256sum
+# and paste the hash here (then push once more). While it is empty
+# the one-liner prints a warning and installs unverified (the old
+# behaviour) — a release should not ship with it empty.
+PINNED_TARBALL_SHA256=""
 DO_NGINX=0
 DO_REGISTER_SELF=0
 DO_UNINSTALL=0
@@ -84,7 +93,7 @@ if [ "$DO_UNINSTALL_ALL" = "1" ]; then
   UNINSTALL_ALL=1 exec bash "$DIR/uninstall.sh"
 fi
 
-echo "== sub-merge v3.7 install =="
+echo "== sub-merge v3.8 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.
@@ -261,6 +270,13 @@ fi
 if [ "$TCP_FALLBACK" = "1" ]; then
   echo ""
   echo -e "\033[1;33m注意：$TCP_FALLBACK_REASON，合并服务已自动改成直连 TCP 模式，监听 0.0.0.0:$TCP_PORT，不走 nginx。\033[0m"
+  # v3.8: say plainly that this mode is plaintext. The bind stays
+  # 0.0.0.0 on purpose — binding localhost instead would make the
+  # printed direct URL unreachable and break the fallback's whole
+  # point (it exists exactly so the link works with no tunnel and
+  # no usable nginx). The fix for plaintext is a tunnel or nginx,
+  # not a different bind address.
+  echo -e "\033[1;31m警告：当前是明文 HTTP 模式（没有隧道、nginx 也不可用），总链接和节点凭证在网络上是明文传输的，任何经过的网络设备都能看到。尽快给这台服务器配上固定隧道或可用的 nginx。\033[0m"
   echo -e "\033[1;33m总链接：$MERGER_HOST/$TOKEN/sub\033[0m"
 fi
 echo ""
@@ -388,7 +404,19 @@ echo -e "\033[1;32m== 在其他服务器上装 agent（复制下面这行，粘�
 # (a placeholder was once pasted literally). The token here is the
 # agent secret: it is only ever printed in this terminal, never in
 # a client link, a web page or a public repo.
-echo -e "\033[1;33mrm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC\033[0m"
+# v3.8: the tarball is downloaded to a file first and its SHA-256 is
+# verified against PINNED_TARBALL_SHA256 before anything is
+# extracted, so a tampered download cannot run as root. While the
+# pin is empty (see the note at the top of this file) the check is
+# skipped with a warning — the old unverified behaviour.
+_one_liner="rm -rf /tmp/sub-merge-main /tmp/sub-merge-main.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz -o /tmp/sub-merge-main.tar.gz"
+if [ -n "$PINNED_TARBALL_SHA256" ]; then
+  _one_liner="$_one_liner && echo '$PINNED_TARBALL_SHA256  /tmp/sub-merge-main.tar.gz' | sha256sum -c -"
+else
+  echo -e "\033[1;31m注意：安装包没有设置校验和（PINNED_TARBALL_SHA256 为空），下面这行装的是未经校验的包。发布新版本后按 install.sh 开头的说明填入校验和。\033[0m"
+fi
+_one_liner="$_one_liner && mkdir -p /tmp/sub-merge-main && tar xz -C /tmp/sub-merge-main --strip-components=1 -f /tmp/sub-merge-main.tar.gz && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC"
+echo -e "\033[1;33m$_one_liner\033[0m"
 echo -e "\033[1;32m（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）\033[0m"
 echo -e "\033[1;32m各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。\033[0m"
 echo -e "\033[1;32m查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status\033[0m"

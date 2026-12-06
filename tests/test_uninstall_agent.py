@@ -142,8 +142,10 @@ def main():
                 and os.path.lexists(os.path.join(fake["bin"], "sub")))
 
     def unregister_called(tmp):
+        # v3.8: token in the X-Register-Token header, bare path.
         log = read_log(tmp, "curl.log")
-        return (("%s/%s/unregister" % (MERGER_URL, REGISTER_TOKEN)) in log
+        return (("%s/unregister" % MERGER_URL) in log
+                and ("X-Register-Token: %s" % REGISTER_TOKEN) in log
                 and BUILT_URL in log)
 
     # --- 1. uninstall-agent.sh directly, config exists: exit 0,

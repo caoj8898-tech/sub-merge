@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.7 menu — management menu for the merger host.
+# sub-merge v3.8 menu — management menu for the merger host.
 # Installed to /opt/sub-merge/menu.sh by install.sh, with a `sub`
 # shortcut in /usr/local/bin. Run it ON the merger host (DD):
 #   sub
@@ -46,6 +46,15 @@
 #      serving the merged subscription and stops reporting its
 #      own nodes. A host with only one of the two installed just
 #      removes that one and does not error.
+#   6. 换注册密钥 (v3.8) — rotates the REGISTER_TOKEN itself. The
+#      old token keeps working for 24 hours so the three agents
+#      can pick up the new one on their next report (within
+#      ~5 minutes each updates its own /etc/sub-merge-agent.conf);
+#      after 24h the old token is refused outright. The merger is
+#      restarted and the nginx locations are re-applied with both
+#      tokens, so old-token agents can still reach it through the
+#      tunnel during the grace window. New agent installs must use
+#      the new token (printed at the end).
 #   0. 退出
 #
 # Env overrides (for tests): MENU_CONF, MENU_INSTALL_DIR, MENU_SOCK,
@@ -86,13 +95,24 @@ merger_host() {
 # success or failure; a non-merger host has no config/helper and
 # this is a no-op.
 restore_merger_nginx() {
-  local tok reg
+  local tok reg prev
   [ -f "$CONF" ] && [ -x "$INSTALL_DIR/nginx-apply.sh" ] || return 0
   tok="$(cfg_val token)" || return 0
   reg="$(cfg_val register_token)" || return 0
   [ -n "$tok" ] && [ -n "$reg" ] && [ "$tok" != "CHANGE-ME" ] || return 0
+  # v3.8: a rotated-away register token (menu option 6) keeps its
+  # nginx locations during its grace window, so old-token agents
+  # can still reach the merger through the tunnel until they pick
+  # up the new token. Missing key (never rotated) just means no
+  # third argument.
+  prev="$(cfg_val previous_register_token 2>/dev/null)" || prev=""
   printf '正在重新刷 nginx 转发... '
-  if bash "$INSTALL_DIR/nginx-apply.sh" "$tok" "$reg" >/dev/null; then
+  if [ -n "$prev" ] && [ "$prev" != "$reg" ]; then
+    _rc=0; bash "$INSTALL_DIR/nginx-apply.sh" "$tok" "$reg" "$prev" >/dev/null || _rc=$?
+  else
+    _rc=0; bash "$INSTALL_DIR/nginx-apply.sh" "$tok" "$reg" >/dev/null || _rc=$?
+  fi
+  if [ "$_rc" = "0" ]; then
     echo "ok（合并服务转发已恢复）"
   else
     echo "失败 —— 手动跑：bash $INSTALL_DIR/nginx-apply.sh <TOKEN> <REGISTER_TOKEN>"
@@ -103,8 +123,19 @@ restore_merger_nginx() {
 # Rewrite the merger config's token (all other keys preserved),
 # atomically. The token is the merged link's password; the merger
 # reads it at startup, so a change needs a service restart.
+# v3.8: values pass via argv, never interpolated into the python
+# one-liner (a token with a quote in it used to break the quoting
+# and could inject code); the config is forced 0600 after writing.
 set_cfg_token() {
-  python3 -c "import json; p='$CONF'; c=json.load(open(p)); c['token']='$1'; json.dump(c, open(p,'w'), indent=2)" 2>/dev/null
+  python3 - "$CONF" "$1" <<'PYEOF' 2>/dev/null
+import json, os, sys
+path, token = sys.argv[1], sys.argv[2]
+c = json.load(open(path))
+c["token"] = token
+with open(path, "w") as f:
+    json.dump(c, f, indent=2)
+os.chmod(path, 0o600)
+PYEOF
 }
 
 # Re-report this host's (new) subscription URL to the merger.
@@ -260,6 +291,73 @@ rotate_all_servers() {
   echo "本机已换好。CC、Oracle 会在下次上报（5 分钟内）时自动轮换凭证并重新上报，旧节点随之失效。"
 }
 
+# Option 6 (v3.8): rotate the REGISTER_TOKEN itself. The old
+# token keeps working for 24 hours (REGISTER_TOKEN_GRACE_SECONDS
+# in sub_merge.py) so the three agents can pick it up on their
+# next report — each one rewrites its own /etc/sub-merge-agent.conf
+# when the merger hands it the new token in the register response,
+# and re-reports with it within ~5 minutes. After 24h the old
+# token is refused outright. The merger is restarted (it reads its
+# tokens at startup) and the nginx locations are re-applied with
+# both tokens, so old-token agents can still reach it through the
+# tunnel during the grace window. The merged link (TOKEN) and all
+# node credentials are untouched by this option.
+rotate_register_token() {
+  local old_token new_token now ans
+  [ -f "$CONF" ] || {
+    echo "没有找到 $CONF —— 这台机器还没装合并服务，先跑 install.sh。"
+    return 1
+  }
+  old_token="$(cfg_val register_token)" || old_token=""
+  [ -n "$old_token" ] && [ "$old_token" != "CHANGE-ME" ] || {
+    echo "读不到注册密钥，换不了。"
+    return 1
+  }
+  echo "换注册密钥：生成新的 REGISTER_TOKEN，旧密钥在 24 小时内仍可用，"
+  echo "三台 agent 会在下次上报（5 分钟内）时自动拿到新密钥并更新自己的配置。"
+  echo "24 小时后旧密钥彻底失效。总链接和节点凭证不受影响。"
+  printf "确认吗？(y/N) "
+  read -r ans || return 1
+  case "$ans" in
+    y|Y) ;;
+    *) echo "已取消。"; return 0 ;;
+  esac
+  new_token="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"
+  [ -n "$new_token" ] || {
+    echo "生成新密钥失败。"
+    return 1
+  }
+  now="$(date +%s)"
+  # Values pass via argv, never interpolated into the python code
+  # (same rule as set_cfg_token); the config is forced 0600.
+  if ! python3 - "$CONF" "$old_token" "$new_token" "$now" <<'PYEOF' 2>/dev/null
+import json, os, sys
+path, old, new, now = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+c = json.load(open(path))
+c["previous_register_token"] = old
+c["register_token"] = new
+c["register_token_rotated_at"] = int(now)
+with open(path, "w") as f:
+    json.dump(c, f, indent=2)
+os.chmod(path, 0o600)
+PYEOF
+  then
+    echo "写配置失败，注册密钥没换。"
+    return 1
+  fi
+  printf '正在重启合并服务... '
+  if "$SYSTEMCTL" restart sub-merge.service >/dev/null 2>&1; then
+    echo "ok"
+  else
+    echo "失败 —— 合并服务没起来，注册密钥没换成。"
+    return 1
+  fi
+  restore_merger_nginx || return 1
+  echo -e "\033[1;33m新注册密钥：$new_token\033[0m"
+  echo "（旧密钥 24 小时内仍可用；agent 下次上报时自动更新，之后旧密钥失效。）"
+  echo "新装 agent 请用新密钥：bash agent/install-agent.sh --merger-url <合并服务地址> --register-token $new_token"
+}
+
 # Option 4 (v3.4): uninstall the merger from this host. The shared
 # uninstall.sh does the work (and deletes itself along with
 # /opt/sub-merge, which contains this menu), so exec it: the menu
@@ -326,6 +424,7 @@ while true; do
   echo -e "\033[1;33m3. 一键换全部服务器凭证\033[0m"
   echo -e "\033[1;33m4. 卸载合并服务\033[0m"
   echo -e "\033[1;33m5. 卸载全部（合并器+agent）\033[0m"
+  echo -e "\033[1;33m6. 换注册密钥（旧密钥 24 小时内仍可用）\033[0m"
   echo -e "\033[1;33m0. 退出\033[0m"
   printf "请选择："
   read -r choice || break
@@ -335,7 +434,8 @@ while true; do
     3) rotate_all_servers ;;
     4) uninstall_merger ;;
     5) uninstall_all ;;
+    6) rotate_register_token ;;
     0) break ;;
-    *) echo "没有这个选项，输 1、2、3、4、5 或 0。" ;;
+    *) echo "没有这个选项，输 1、2、3、4、5、6 或 0。" ;;
   esac
 done

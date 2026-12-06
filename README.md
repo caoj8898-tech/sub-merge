@@ -1,4 +1,4 @@
-# sub-merge v3.7 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.8 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -38,6 +38,12 @@ v1/v2 有个毛病：每加一台服务器、每换一次 CC 的临时隧道域�
 - `REGISTER_TOKEN`：agent 上报的密码，**只在服务器之间用，绝不能
   放进客户端链接、也不能放进公开仓库**。知道它的人才能把一台
   服务器加进总订阅。两个密码必须不一样，安装时自动生成。
+
+**警告：总链接等同于三台服务器的 root 级代理凭证。**总订阅里是三台
+服务器全部节点的管理员 UUID 和 Trojan 密码（明文），谁拿到链接就能
+用全部节点。只通过 https 分发，绝不要发到群聊、公开笔记或任何别人
+能看到的地方；泄露了就用菜单选项 1（换全部凭证）或选项 3（一键换
+全部服务器凭证）轮换，旧链接、旧节点随之全部失效。
 
 ## 装在哪台都行
 
@@ -124,7 +130,7 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
 手动源永不过期。能装 agent 的服务器不用写在这里。
 
-## 管理菜单（v3.7）
+## 管理菜单（v3.8）
 
 在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
 `/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
@@ -148,6 +154,10 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
    源立即离开总订阅），再卸载合并服务（选项 4 的全部内容）。之后本机
    不再提供总订阅，也不再上报自己的节点。只装了其中一个的机器只删
    那一个，不报错。`install.sh --uninstall-all` 是一样的两步，不用进菜单。
+6. 换注册密钥 —— 只换 `REGISTER_TOKEN` 本身（总链接和节点凭证不动）。
+   旧密钥在 24 小时内仍可用，三台 agent 会在下次上报（5 分钟内）时
+   自动拿到新密钥并更新自己的配置；24 小时后旧密钥彻底失效。新装
+   agent 要用新密钥。
 0. 退出
 
 ## 没有域名、只有 IP 的合并服务怎么访问
@@ -284,9 +294,9 @@ POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务�
 - `/<TOKEN>/status`：每台源拉到几个节点、用的什么前缀、哪台失败了；
   浏览器打开是中文页面，带一个 120px 的小二维码，扫码就能加订阅
 - `/<TOKEN>/qr`：合并订阅链接的二维码（SVG，240px），直接打开就能扫
-- `/`：状态页（不显示源订阅 URL）
-- `POST /<REGISTER_TOKEN>/register`：agent 上报（带 `{"url":...,"name":...,"prefix":...,"hostname":...}`）
-- `POST /<REGISTER_TOKEN>/unregister`：agent 注销（带 `{"server_id":...}` 或 `{"url":...}`）
+- `/`：只返回“服务正常”四个字（v3.8 起不再公开列出各服务器的名字和节点数；状态在 `/<TOKEN>/status` 里看）
+- `POST /register`：agent 上报，密钥放 `X-Register-Token` 请求头里（带 `{"url":...,"name":...,"prefix":...,"hostname":...}`）；旧版 agent 的 `POST /<REGISTER_TOKEN>/register` 仍可用
+- `POST /unregister`：agent 注销（同上，密钥放请求头；带 `{"url":...}`）
 
 ### 备注名自动显示“合并订阅”
 
@@ -325,6 +335,12 @@ POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务�
 KV 存储 + 上报接口，是另一套东西，v3.0 没做——VPS 版已经是自动的了，
 Worker 版留着给不想占 VPS 的人用。
 
+注意：Worker 版停在 v2.0，VPS 版已经是 v3.8——Worker 没有注册制、
+没有一键轮换、没有菜单，两个版本的功能已经脱节（v3.8 本轮只把
+Worker 的 `TOKEN`/`SOURCES` 从 Variables 改成 Secrets，没同步逻辑）。
+`TOKEN`/`SOURCES` 现在放 Secrets 里（加密存储，见
+`cloudflare/wrangler.toml`），不要放 Variables。
+
 Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步不到，
 所以一定要绑自己的域名（Settings → Domains → Custom domain，例如
 `sub.corg.cc.cd`）。免费版每天 10 万次请求，家里用远远够。
@@ -350,8 +366,9 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `tests/test_v2.py` — v2.0 测试（前缀推导、重名、Unix socket、TCP 自动选口）
 - `tests/test_v3.py` — v3.0 测试（注册/错密码/坏链接/换域名/过期/注销/agent 拼链接）
 - `tests/test_install_agent.py` — agent 安装测试（旧配置里的坏值不能覆盖新命令行参数）
+- `tests/test_v38.py` — v3.8 安全修复测试（注册冒充被拒、同一 host 更新放行、stale 后覆盖放行、registry/config 写后 0600、token 不进日志、fetch 超大拒绝、重定向到内网被拒、首页未鉴权不泄露、token 比较走 compare_digest、REGISTER_TOKEN 轮换、限流、源总数上限、并行合并顺序、socket 0660、handler 超时、tarball pin）
 
-## 测试结果（本地模拟，2026-12-05）
+## 测试结果（本地模拟，2026-12-05；v3.8 新增 2026-12-06）
 
 - `python3 tests/test_merge.py`：**20/20 通过**（含 Profile-Title 头、
   `#profile-title` 行（v3.7 起是明文 `#profile-title: 合并订阅`，小火箭、
@@ -372,6 +389,18 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   按名字选节点只并选中的、不带选择字段重报不丢已存选择、
   `include: []` 清空回全部、已选名字没了在状态里标 missing、新节点
   不自动进、`--list-nodes` 列出编号名字、手动源 `include` 同样过滤。
+- `python3 tests/test_v38.py`：**65/65 通过**（v3.8 安全修复：不同 host
+  冒充注册被拒、同一 host 换端口更新放行、旧 agent 15 分钟无上报后换
+  host 覆盖放行、只给 server_id 的注销被拒、registry/config 写后都是
+  0600、token 不进日志且启动日志只打前 4 位、http 源站拉取记 warning、
+  超 1MB 的订阅被拒、重定向被拒、保留/内网 IP 源站被拒、首页未鉴权只
+  返回“服务正常”、token 比较走 hmac.compare_digest、REGISTER_TOKEN
+  轮换（旧 token 在宽限期内可用且响应里带新 token、过期后 403、
+  agent 真跑 `register.sh` 拿到新 token 并写回配置 0600；测试用
+  3 秒宽限期验证机制，默认 24 小时）、每分钟 30 次限流（第 31 次
+  429）、第 17 个源被拒、并行拉取顺序不变、Unix socket 0660 +
+  www-data 组、handler socket 超时 30 秒、安装 tarball pin 机制
+  接线 + sha256 校验正反向）。
 - `python3 tests/test_install_agent.py`：**22/22 通过**（旧配置里有坏的
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
