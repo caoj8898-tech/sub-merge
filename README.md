@@ -7,7 +7,7 @@
 ## 一键安装（复制粘贴就能用）
 
 ```bash
-rm -rf /tmp/sub-merge-release /tmp/sub-merge-release.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/<COMMIT>.tar.gz -o /tmp/sub-merge-release.tar.gz && echo '<SHA256>  /tmp/sub-merge-release.tar.gz' | sha256sum -c - && mkdir -p /tmp/sub-merge-release && tar xz -C /tmp/sub-merge-release --strip-components=1 -f /tmp/sub-merge-release.tar.gz && cd /tmp/sub-merge-release && SUB_MERGE_RELEASE_COMMIT=<COMMIT> SUB_MERGE_RELEASE_SHA256=<SHA256> bash install.sh --nginx --register-self --name DD
+rm -rf /tmp/sub-merge-release /tmp/sub-merge-release.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/81b23d0bb4971a70fe7c116adc2276782e3fb701.tar.gz -o /tmp/sub-merge-release.tar.gz && echo '16ac0ff390e304d02e49557d5d6b7d053b0acf296a5b456835252bb9392632d9  /tmp/sub-merge-release.tar.gz' | sha256sum -c - && mkdir -p /tmp/sub-merge-release && tar xz -C /tmp/sub-merge-release --strip-components=1 -f /tmp/sub-merge-release.tar.gz && cd /tmp/sub-merge-release && SUB_MERGE_RELEASE_COMMIT=81b23d0bb4971a70fe7c116adc2276782e3fb701 SUB_MERGE_RELEASE_SHA256=16ac0ff390e304d02e49557d5d6b7d053b0acf296a5b456835252bb9392632d9 bash install.sh --nginx --register-self --name DD
 ```
 
 这行装的是一个固定版本（不是活的 main）：先下载、验 SHA-256，
