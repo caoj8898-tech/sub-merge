@@ -55,7 +55,7 @@ INSTALL_NGINX_CONF="${INSTALL_NGINX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
 # and paste the hash here (then push once more). While it is empty
 # the one-liner prints a warning and installs unverified (the old
 # behaviour) — a release should not ship with it empty.
-PINNED_TARBALL_SHA256=""
+PINNED_TARBALL_SHA256="488f3e451e1ec5b017fdd974dd63e52065b4e7148d8033cfa006857429779e67"
 DO_NGINX=0
 DO_REGISTER_SELF=0
 DO_UNINSTALL=0
