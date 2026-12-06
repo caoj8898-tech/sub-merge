@@ -1,4 +1,4 @@
-# sub-merge v3.8 — 三台服务器的订阅合成一个总链接
+# sub-merge v3.9 — 三台服务器的订阅合成一个总链接
 
 把 CC、DD、Oracle（以及以后加的任何服务器）上 40 版生成的管理员订阅，
 合成一个总订阅链接，客户端只加这一条，就能看到所有服务器的节点，
@@ -7,9 +7,13 @@
 ## 一键安装（复制粘贴就能用）
 
 ```bash
-rm -rf /tmp/sub-merge-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-main && bash install.sh --nginx --register-self --name DD
+rm -rf /tmp/sub-merge-release /tmp/sub-merge-release.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/<COMMIT>.tar.gz -o /tmp/sub-merge-release.tar.gz && echo '<SHA256>  /tmp/sub-merge-release.tar.gz' | sha256sum -c - && mkdir -p /tmp/sub-merge-release && tar xz -C /tmp/sub-merge-release --strip-components=1 -f /tmp/sub-merge-release.tar.gz && cd /tmp/sub-merge-release && SUB_MERGE_RELEASE_COMMIT=<COMMIT> SUB_MERGE_RELEASE_SHA256=<SHA256> bash install.sh --nginx --register-self --name DD
 ```
 
+这行装的是一个固定版本（不是活的 main）：先下载、验 SHA-256，
+通过了才解压安装。`<COMMIT>` / `<SHA256>` 是发布时填的版本号和
+校验和（见下面“发布新版本”）；装完合并服务会把这个 pin 记下来，
+之后它打印的 agent 一键命令也装同一个固定版本、同样先验再装。
 装在 DD 上（固定隧道，最顺手）。装在别的服务器上，把 `--name DD` 换成
 那台的名字；不写 `--name` 就按域名/IP 自动取名。装完按下面“怎么装”
 第 2 步给其他服务器装 agent。
@@ -98,7 +102,9 @@ agent 会立刻上报一次，之后每 5 分钟自动上报一次
 
 不用自己拼上面这条命令：合并器安装输出的最后直接打印了一条完整
 的一键命令（下载地址、合并地址、上报密码都已填好），复制粘贴到
-CC / Oracle 上就能跑，只改末尾的 `--name`。
+CC / Oracle 上就能跑，只改末尾的 `--name`。装的是合并服务记录的
+那个固定版本，下载后先验 SHA-256 再解压（没记 pin 时会明确警告、
+装未经校验的 main 包）。
 
 **不用先在 `cj` 里开订阅。** 这台服务器的订阅如果是关着的
 （`WIZ_SUBSCRIBE=no`，比如 CC），agent 安装时会自动帮你开：
@@ -130,7 +136,35 @@ sing-box 安装脚本自己的 `export_list` / `write_nginx_conf` /
 `/etc/sub-merge/config.json` 里 `sources` 加一条手动源（v2 的老办法），
 手动源永不过期。能装 agent 的服务器不用写在这里。
 
-## 管理菜单（v3.8）
+## 发布新版本（固定 commit + pin）
+
+v3.8 的 pin 是坏的：校验和写在 `install.sh` 里，而 `install.sh`
+本身就在被校验的包里——填了 pin 再推一次，包的哈希就变了，pin
+永远对不上，新装 agent 直接在校验那步断掉。v3.9 的 pin 放在被
+校验的包**外面**，而且只 pin 固定下来的版本：
+
+1. 改好代码，提交、推上去，记下这次提交的 commit（40 位）。
+2. 算这个 commit 的包的哈希：
+   `curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/<COMMIT>.tar.gz | sha256sum`
+3. 把上面一键安装里的 `<COMMIT>` / `<SHA256>` 换成这次的值，
+   再提交、推上去。README 里的 pin 指向的是**上一次**提交的包，
+   不是包含 README 自己的那个包，所以不会自指。
+4. 发完后按上面一键安装重装合并服务：安装时 pin 被记到合并
+   服务的 `/etc/sub-merge/release.json` 里（0600），之后它打印
+   的 agent 一键命令就装这个固定版本、同样先验再装。
+
+为什么这样 pin 一定对得上：commit 一旦推上去就永远不变，它的
+包内容和哈希也就永远不变；pin 存在 README 和合并服务的配置文件
+里，这两个地方都不在被校验的包里面，所以包再怎么推也不会让
+pin 失效。旧的一键命令（指着旧 commit）也一直能用，因为旧
+commit 的包永远都在。
+
+合并服务如果是手动传文件夹装的（没走上面一键安装），它没有
+pin：推完版本、算好哈希后，在合并服务那台上跑
+`bash install.sh --set-release <COMMIT> <SHA256>` 记一下就行，
+不用重装。
+
+## 管理菜单（v3.9）
 
 在合并服务那台机器上敲 `sub` 就打开菜单（install.sh 装上去的，
 `/opt/sub-merge/menu.sh`，快捷命令 `/usr/local/bin/sub`）：
@@ -335,7 +369,7 @@ POST 从外面发却一次就成功。修复：`register.sh` 发现合并服务�
 KV 存储 + 上报接口，是另一套东西，v3.0 没做——VPS 版已经是自动的了，
 Worker 版留着给不想占 VPS 的人用。
 
-注意：Worker 版停在 v2.0，VPS 版已经是 v3.8——Worker 没有注册制、
+注意：Worker 版停在 v2.0，VPS 版已经是 v3.9——Worker 没有注册制、
 没有一键轮换、没有菜单，两个版本的功能已经脱节（v3.8 本轮只把
 Worker 的 `TOKEN`/`SOURCES` 从 Variables 改成 Secrets，没同步逻辑）。
 `TOKEN`/`SOURCES` 现在放 Secrets 里（加密存储，见
@@ -366,9 +400,10 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
 - `tests/test_v2.py` — v2.0 测试（前缀推导、重名、Unix socket、TCP 自动选口）
 - `tests/test_v3.py` — v3.0 测试（注册/错密码/坏链接/换域名/过期/注销/agent 拼链接）
 - `tests/test_install_agent.py` — agent 安装测试（旧配置里的坏值不能覆盖新命令行参数）
-- `tests/test_v38.py` — v3.8 安全修复测试（注册冒充被拒、同一 host 更新放行、stale 后覆盖放行、registry/config 写后 0600、token 不进日志、fetch 超大拒绝、重定向到内网被拒、首页未鉴权不泄露、token 比较走 compare_digest、REGISTER_TOKEN 轮换、限流、源总数上限、并行合并顺序、socket 0660、handler 超时、tarball pin）
+- `tests/test_v38.py` — v3.8 安全修复测试（注册冒充被拒、同一 host 更新放行、stale 后覆盖放行、registry/config 写后 0600、token 不进日志、fetch 超大拒绝、重定向到内网被拒、首页未鉴权不泄露、token 比较走 compare_digest、REGISTER_TOKEN 轮换、限流、源总数上限、并行合并顺序、socket 0660、handler 超时、tarball pin v3.9 接线）
+- `tests/test_v39.py` — v3.9 发布 pin 测试（固定 commit + pin 在包外面：真的跑一遍 `install.sh`，印出的一键命令对着本地服务器装上，篡改过的包和错的哈希都验不过、什么都不装，没记 pin 时退回未经校验的 main 包并警告）
 
-## 测试结果（本地模拟，2026-12-05；v3.8 新增 2026-12-06）
+## 测试结果（本地模拟，2026-12-05；v3.8 新增 2026-12-06；v3.9 新增 2026-12-06）
 
 - `python3 tests/test_merge.py`：**20/20 通过**（含 Profile-Title 头、
   `#profile-title` 行（v3.7 起是明文 `#profile-title: 合并订阅`，小火箭、
@@ -399,15 +434,18 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   agent 真跑 `register.sh` 拿到新 token 并写回配置 0600；测试用
   3 秒宽限期验证机制，默认 24 小时）、每分钟 30 次限流（第 31 次
   429）、第 17 个源被拒、并行拉取顺序不变、Unix socket 0660 +
-  www-data 组、handler socket 超时 30 秒、安装 tarball pin 机制
-  接线 + sha256 校验正反向）。
+  www-data 组、handler socket 超时 30 秒、安装 tarball pin v3.9
+  接线（固定 commit + release.json；sha256 校验正反向）。
+- `python3 tests/test_v39.py`：**23/23 通过**（v3.9 发布 pin：真的跑一遍
+  `install.sh`，印出的一键命令对着本地服务器装上；篡改过的包和错的
+  哈希都验不过、什么都不装；没记 pin 时退回未经校验的 main 包并警告）。
 - `python3 tests/test_install_agent.py`：**22/22 通过**（旧配置里有坏的
   合并地址和占位 token 时，用正确的命令行参数重装后保存的是新值，
   且首次上报成功；`--include "1"` 只并 1 个节点、不带参数重装保持
   选择、`--include "1-2"` 选回两个、`--include all` 清空回全部；
   v3.4 的 `agent/rotate.sh` 也装到位且可执行；v3.5 的
   `agent/uninstall-agent.sh` 也装到位且可执行）。
-- `python3 tests/test_install_merger.py`：**26/26 通过**（真的
+- `python3 tests/test_install_merger.py`：**40/40 通过**（真的
   跑一遍 `install.sh`，装完输出里有且只有一行 agent 安装命令，是
   完整的一键命令——下载 + 合并地址 + 上报密码 + `--name CC` 都已填好，
   还写了 Oracle 改 `--name Oracle` 的说明，输出里没有任何占位符，
@@ -423,7 +461,9 @@ Worker 版注意：`*.workers.dev` 在大陆打不开，客户端在国内同步
   v3.6 全新安装（配置里还是 CHANGE-ME 占位密码）：安装程序在重启
   合并服务之后才读密码，印出来的总链接、状态地址、注册密钥、agent
   一键命令和二维码都是服务启动时生成的真密码，配置里也换成了真密码，
-  nginx 转发用的也是真密码，输出里没有任何 CHANGE-ME）。
+  nginx 转发用的也是真密码，输出里没有任何 CHANGE-ME；v3.9 新增发布 pin
+  检查（带 pin 安装记下 release.json、一键命令装固定版本并验 SHA-256、
+  `--set-release`、无效 pin 被拒且不写文件）。
 - `python3 tests/test_menu.py`：**44/44 通过**（真的跑一遍
   `menu.sh`，选 1 换全部凭证——UUID 和 Trojan 密码都换了新值、订阅
   密码也换了新的 32 位字母数字、上报密码没动、其他字段没丢、sing-box

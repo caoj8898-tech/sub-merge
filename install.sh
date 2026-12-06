@@ -1,5 +1,5 @@
 #!/bin/bash
-# sub-merge v3.8 installer — run on ANY VPS that will host the merged link.
+# sub-merge v3.9 installer — run on ANY VPS that will host the merged link.
 # No source URL is typed here any more: the merger auto-generates its two
 # tokens, and every sing-box server (including this one) registers itself
 # with agent/install-agent.sh. Install on whichever server you like —
@@ -22,6 +22,13 @@
 #                              (removes the agent FIRST — its unregister
 #                               needs the merger still running — then the
 #                               merger. The flag itself is the confirmation.)
+#   bash install.sh --set-release <commit> <sha256>
+#                              (only records the release pin in
+#                               /etc/sub-merge/release.json so the
+#                               agent one-liner installs that exact
+#                               commit, verified; no reinstall.
+#                               For a merger installed from a
+#                               manually uploaded folder.)
 # After install, run `sub` on this host for the management menu
 # (rotate the subscription token, check status).
 # Existing /etc/sub-merge/config.json is NEVER overwritten on re-install.
@@ -47,25 +54,90 @@ CONF_DIR="/etc/sub-merge"
 # Env overrides (for tests): INSTALL_ENV, INSTALL_NGINX_CONF.
 INSTALL_ENV="${INSTALL_ENV:-/etc/sing-box/install.env}"
 INSTALL_NGINX_CONF="${INSTALL_NGINX_CONF:-/etc/nginx/conf.d/sing-box-sub.conf}"
-# v3.8: SHA-256 of the release tarball, verified by the agent
-# one-liner printed at the end before it extracts anything. Fill it
-# in right after pushing a release — the hash only exists once the
-# commit is on GitHub:
-#   curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz | sha256sum
-# and paste the hash here (then push once more). While it is empty
-# the one-liner prints a warning and installs unverified (the old
-# behaviour) — a release should not ship with it empty.
-PINNED_TARBALL_SHA256="488f3e451e1ec5b017fdd974dd63e52065b4e7148d8033cfa006857429779e67"
+# v3.9: release pinning (fixed commit + SHA-256). The v3.8 pin was
+# broken by design: PINNED_TARBALL_SHA256 lived in install.sh,
+# which is INSIDE the tarball it pinned — fill the pin, push
+# install.sh again, and the tarball hash changes, so the pin could
+# never match and every fresh agent install failed verification.
+# A tarball's hash can only be pinned from OUTSIDE that tarball,
+# and only once the tarball is frozen — i.e. for a fixed commit
+# (a commit never changes, so its tarball hash never changes).
+# The pin therefore lives in two places, neither inside the
+# tarball being verified:
+#   1. README.md — the merger one-liner downloads
+#      archive/<COMMIT>.tar.gz and checks its SHA-256 before
+#      extracting; the commit + hash are filled in at release time
+#      (see "发布新版本" in README.md).
+#   2. /etc/sub-merge/release.json on the merger host — written by
+#      this script at install time from SUB_MERGE_RELEASE_COMMIT /
+#      SUB_MERGE_RELEASE_SHA256 (passed by the README one-liner) or
+#      from --release-commit / --release-sha256, or later with
+#      `bash install.sh --set-release <commit> <sha256>`.
+# The agent one-liner printed at the end reads the pin from
+# release.json and installs that exact commit, verified. If no pin
+# is recorded (e.g. installed from a manually uploaded folder),
+# the one-liner falls back to the unverified main tarball with a
+# warning — the old behaviour, never silent.
+# A release pin is a 40-hex git commit + a 64-hex SHA-256.
+# Anything else (a placeholder, a short hash, garbage) is refused,
+# never written — a bad pin would make every later agent install
+# fail verification.
+_valid_hex() { # $1=value $2=length
+  local v="$1" len="$2"
+  [ "${#v}" = "$len" ] || return 1
+  case "$v" in *[!0-9a-f]*) return 1 ;; esac
+  return 0
+}
+# Write the release pin to $CONF_DIR/release.json (0600). The pin is
+# host state, never part of any tarball — that is the whole point.
+write_release_pin() { # $1=commit $2=sha256
+  if ! _valid_hex "$1" 40 || ! _valid_hex "$2" 64; then
+    echo "ERROR: 发布 pin 无效：commit 要 40 位十六进制，SHA-256 要 64 位十六进制（占位符 <COMMIT> / <SHA256> 不算）。"
+    return 1
+  fi
+  mkdir -p "$CONF_DIR"
+  python3 - "$CONF_DIR/release.json" "$1" "$2" <<'PYEOF'
+import json, os, sys
+path, commit, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "w") as f:
+    json.dump({"commit": commit, "sha256": sha}, f, indent=2)
+os.chmod(path, 0o600)
+PYEOF
+  echo "已记录发布 pin：commit ${1:0:12}… sha256 ${2:0:12}…（$CONF_DIR/release.json）"
+}
+# Read the recorded pin into RELEASE_COMMIT / RELEASE_SHA256 (empty
+# when there is none, or when it is malformed — malformed is treated
+# as absent, with a warning, so a bad file can never block installs).
+read_release_pin() {
+  RELEASE_COMMIT=""; RELEASE_SHA256=""
+  [ -f "$CONF_DIR/release.json" ] || return 0
+  RELEASE_COMMIT="$(python3 -c "import json; print(json.load(open('$CONF_DIR/release.json')).get('commit',''))" 2>/dev/null)" || RELEASE_COMMIT=""
+  RELEASE_SHA256="$(python3 -c "import json; print(json.load(open('$CONF_DIR/release.json')).get('sha256',''))" 2>/dev/null)" || RELEASE_SHA256=""
+  if [ -n "$RELEASE_COMMIT" ] || [ -n "$RELEASE_SHA256" ]; then
+    if ! _valid_hex "$RELEASE_COMMIT" 40 || ! _valid_hex "$RELEASE_SHA256" 64; then
+      echo "WARNING: $CONF_DIR/release.json 里的 pin 格式不对，已忽略（删掉它或用 bash install.sh --set-release <commit> <sha256> 重写）。"
+      RELEASE_COMMIT=""; RELEASE_SHA256=""
+    fi
+  fi
+}
 DO_NGINX=0
 DO_REGISTER_SELF=0
 DO_UNINSTALL=0
 DO_UNINSTALL_ALL=0
+DO_SET_RELEASE=0
+RELEASE_COMMIT_ARG=""
+RELEASE_SHA256_ARG=""
+SET_COMMIT=""
+SET_SHA=""
 SELF_NAME=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --nginx) DO_NGINX=1; shift ;;
     --register-self) DO_REGISTER_SELF=1; shift ;;
     --name) SELF_NAME="${2:-}"; shift 2 ;;
+    --release-commit) RELEASE_COMMIT_ARG="${2:-}"; shift 2 ;;
+    --release-sha256) RELEASE_SHA256_ARG="${2:-}"; shift 2 ;;
+    --set-release) DO_SET_RELEASE=1; SET_COMMIT="${2:-}"; SET_SHA="${3:-}"; shift 3 ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
     --uninstall-all) DO_UNINSTALL_ALL=1; shift ;;
     *) echo "unknown arg: $1"; exit 1 ;;
@@ -93,7 +165,18 @@ if [ "$DO_UNINSTALL_ALL" = "1" ]; then
   UNINSTALL_ALL=1 exec bash "$DIR/uninstall.sh"
 fi
 
-echo "== sub-merge v3.8 install =="
+# --set-release: record the release pin without reinstalling (for a
+# merger installed from a manually uploaded folder: push the release,
+# hash its tarball, then run this). Validates before writing.
+if [ "$DO_SET_RELEASE" = "1" ]; then
+  if write_release_pin "$SET_COMMIT" "$SET_SHA"; then
+    echo "下次跑 install.sh 打印的 agent 一键命令就会校验这个版本。"
+    exit 0
+  fi
+  exit 1
+fi
+
+echo "== sub-merge v3.9 install =="
 # Config: v3 needs no hand-filled source URLs. If there is no config yet,
 # start from the example (tokens are CHANGE-ME there); sub_merge.py
 # auto-generates both tokens on first start and saves them back.
@@ -104,6 +187,14 @@ fi
 python3 -c "import json; c=json.load(open('$DIR/config.json')); print('manual sources in config:', len(c.get('sources') or []), '(0 is normal in v3 — servers register themselves)')"
 
 mkdir -p "$INSTALL_DIR" "$CONF_DIR"
+# v3.9: record the release pin this install came from (the README
+# one-liner passes it in the environment; --release-commit /
+# --release-sha256 do the same). A newer re-install overwrites the
+# pin with its own release. Without a pin the agent one-liner at
+# the end stays unverified (with a warning) — see below.
+if [ -n "${SUB_MERGE_RELEASE_COMMIT:-}${RELEASE_COMMIT_ARG:-}" ] || [ -n "${SUB_MERGE_RELEASE_SHA256:-}${RELEASE_SHA256_ARG:-}" ]; then
+  write_release_pin "${RELEASE_COMMIT_ARG:-${SUB_MERGE_RELEASE_COMMIT:-}}" "${RELEASE_SHA256_ARG:-${SUB_MERGE_RELEASE_SHA256:-}}" || echo "WARNING: 发布 pin 没记下来，agent 一键命令将不校验（见上面的报错）。"
+fi
 cp "$DIR/sub_merge.py" "$INSTALL_DIR/sub_merge.py"
 chmod +x "$INSTALL_DIR/sub_merge.py"
 cp "$DIR/nginx-apply.sh" "$INSTALL_DIR/nginx-apply.sh"
@@ -404,19 +495,24 @@ echo -e "\033[1;32m== 在其他服务器上装 agent（复制下面这行，粘�
 # (a placeholder was once pasted literally). The token here is the
 # agent secret: it is only ever printed in this terminal, never in
 # a client link, a web page or a public repo.
-# v3.8: the tarball is downloaded to a file first and its SHA-256 is
-# verified against PINNED_TARBALL_SHA256 before anything is
-# extracted, so a tampered download cannot run as root. While the
-# pin is empty (see the note at the top of this file) the check is
-# skipped with a warning — the old unverified behaviour.
-_one_liner="rm -rf /tmp/sub-merge-main /tmp/sub-merge-main.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz -o /tmp/sub-merge-main.tar.gz"
-if [ -n "$PINNED_TARBALL_SHA256" ]; then
-  _one_liner="$_one_liner && echo '$PINNED_TARBALL_SHA256  /tmp/sub-merge-main.tar.gz' | sha256sum -c -"
+# v3.9: the agent one-liner installs the pinned release — a fixed
+# commit's tarball, SHA-256 checked before anything is extracted,
+# so a tampered download cannot run as root. The pin comes from
+# /etc/sub-merge/release.json (recorded at merger install time;
+# host state, never inside the tarball it verifies — that is what
+# was broken in v3.8). No pin recorded -> the old unverified main
+# tarball with a warning, never silent.
+read_release_pin
+_pin_note=""
+if [ -n "$RELEASE_COMMIT" ] && [ -n "$RELEASE_SHA256" ]; then
+  _one_liner="rm -rf /tmp/sub-merge-release /tmp/sub-merge-release.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/${RELEASE_COMMIT}.tar.gz -o /tmp/sub-merge-release.tar.gz && echo '${RELEASE_SHA256}  /tmp/sub-merge-release.tar.gz' | sha256sum -c - && mkdir -p /tmp/sub-merge-release && tar xz -C /tmp/sub-merge-release --strip-components=1 -f /tmp/sub-merge-release.tar.gz && cd /tmp/sub-merge-release && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC"
+  _pin_note="（这行装的是固定版本 ${RELEASE_COMMIT:0:12}…，已校验 SHA-256。）"
 else
-  echo -e "\033[1;31m注意：安装包没有设置校验和（PINNED_TARBALL_SHA256 为空），下面这行装的是未经校验的包。发布新版本后按 install.sh 开头的说明填入校验和。\033[0m"
+  echo -e "\033[1;31m注意：这台合并服务没有记录发布 pin（$CONF_DIR/release.json 不存在），下面这行装的是未经校验的 main 包。发布新版本后，用 bash install.sh --set-release <commit> <sha256> 记下 pin，再重装一次合并服务。\033[0m"
+  _one_liner="rm -rf /tmp/sub-merge-main /tmp/sub-merge-main.tar.gz && curl -fsSL https://github.com/caoj8898-tech/sub-merge/archive/refs/heads/main.tar.gz -o /tmp/sub-merge-main.tar.gz && mkdir -p /tmp/sub-merge-main && tar xz -C /tmp/sub-merge-main --strip-components=1 -f /tmp/sub-merge-main.tar.gz && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC"
 fi
-_one_liner="$_one_liner && mkdir -p /tmp/sub-merge-main && tar xz -C /tmp/sub-merge-main --strip-components=1 -f /tmp/sub-merge-main.tar.gz && cd /tmp/sub-merge-main && bash agent/install-agent.sh --merger-url $MERGER_HOST --register-token $REGISTER_TOKEN --name CC"
 echo -e "\033[1;33m$_one_liner\033[0m"
+[ -n "$_pin_note" ] && echo -e "\033[1;32m$_pin_note\033[0m"
 echo -e "\033[1;32m（这行是给 CC 的；Oracle 把末尾 --name CC 改成 --name Oracle 就行，密码不用动。）\033[0m"
 echo -e "\033[1;32m各服务器每 5 分钟上报一次；隧道域名换了也不用改这里。\033[0m"
 echo -e "\033[1;32m查看已注册的服务器：curl -fsS $MERGER_HOST/${TOKEN}/status\033[0m"

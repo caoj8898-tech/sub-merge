@@ -74,7 +74,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "v3.8 (2026.12.06)"
+VERSION = "v3.9 (2026.12.06)"
 PROFILE_TITLE = "合并订阅"
 # base64 of "合并订阅" (UTF-8): the Profile-Title HTTP header below
 # carries it in base64: form (headers must stay ASCII) for

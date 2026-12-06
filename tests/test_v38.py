@@ -526,12 +526,20 @@ def main():
               stat.S_IMODE(os.stat(out_path).st_mode) == 0o600,
               oct(os.stat(out_path).st_mode))
 
-    # 21. Tarball pin mechanism (install.sh): wiring + idiom.
+    # 21. Tarball pin mechanism, v3.9 shape (install.sh): the v3.8
+    # self-reference is gone — no PINNED_TARBALL_SHA256 anywhere in
+    # the installer, the verified one-liner downloads a fixed
+    # commit's tarball, and the pin lives in release.json (host
+    # state, outside the tarball). The sha256sum -c idiom itself is
+    # unchanged; the full end-to-end behaviour is in test_v39.py.
     install_text = open(os.path.join(ROOT, "install.sh")).read()
-    check("install.sh has a pinned-sha256 variable",
-          "PINNED_TARBALL_SHA256" in install_text, "")
-    check("install.sh verifies the tarball before extracting",
-          "sha256sum -c" in install_text, "")
+    check("install.sh defines/uses no PINNED_TARBALL_SHA256 (v3.8 self-reference removed)",
+          "PINNED_TARBALL_SHA256=" not in install_text
+          and "$PINNED_TARBALL_SHA256" not in install_text, "")
+    check("verified one-liner downloads a fixed-commit tarball, pin in release.json",
+          "archive/${RELEASE_COMMIT}.tar.gz" in install_text
+          and "release.json" in install_text
+          and "sha256sum -c" in install_text, "")
     pin_file = os.path.join(tmp, "pin.bin")
     with open(pin_file, "wb") as f:
         f.write(b"sub-merge-v3.8-test")

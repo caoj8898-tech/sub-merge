@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -137,6 +138,10 @@ def main():
                 json.dump({"token": TOKEN, "register_token": REGISTER_TOKEN,
                            "sources": [],
                            "listen": "unix:/run/sub-merge/sub-merge.sock"}, f)
+            try:
+                os.unlink("/etc/sub-merge/release.json")
+            except FileNotFoundError:
+                pass
 
         def read_config():
             with open("/etc/sub-merge/config.json") as f:
@@ -198,6 +203,9 @@ def main():
         check("agent line is bold yellow like the SAVE THESE block",
               line.startswith("\x1b[1;33m") and line.endswith("\x1b[0m"),
               line)
+        check("no pin recorded -> warning about the unverified main package",
+              "没有记录发布 pin" in text and "未经校验的 main 包" in text,
+              text[-2000:])
         header_lines = [ln for ln in text.splitlines()
                         if "在其他服务器上装 agent" in ln]
         check("header line is bold green, command stays yellow",
@@ -293,6 +301,104 @@ def main():
               and "直连 TCP 模式" not in text
               and "--merger-url http://203.0.113.59:8080" in text,
               text[-2000:])
+
+        # --- release pin (v3.9): install with release env records
+        # the pin in /etc/sub-merge/release.json, and the printed
+        # agent line installs that exact commit, verified. The pin
+        # is host state, never inside the tarball it verifies.
+        pin_commit = "0123456789abcdef" * 2 + "01234567"  # 40 hex
+        pin_sha = "b" * 64
+        reset_config()
+        out = run_install({"SUB_MERGE_RELEASE_COMMIT": pin_commit,
+                           "SUB_MERGE_RELEASE_SHA256": pin_sha})
+        text = out.stdout + out.stderr
+        check("pinned run exits 0", out.returncode == 0, text[-2000:])
+        check("release pin recorded in /etc/sub-merge/release.json (0600)",
+              os.path.isfile("/etc/sub-merge/release.json")
+              and json.load(open("/etc/sub-merge/release.json")) == {
+                  "commit": pin_commit, "sha256": pin_sha}
+              and stat.S_IMODE(os.stat("/etc/sub-merge/release.json").st_mode) == 0o600,
+              str(open("/etc/sub-merge/release.json").read()
+                  if os.path.exists("/etc/sub-merge/release.json") else "missing"))
+        agent_lines = [ln for ln in text.splitlines()
+                       if "bash agent/install-agent.sh" in ln]
+        line = agent_lines[0] if agent_lines else ""
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        check("pinned agent line downloads the fixed-commit tarball",
+              ("archive/%s.tar.gz" % pin_commit) in plain
+              and "/tmp/sub-merge-release.tar.gz" in plain, line)
+        check("pinned agent line verifies SHA-256 before extracting",
+              ("echo '%s  /tmp/sub-merge-release.tar.gz' | sha256sum -c -" % pin_sha) in plain
+              and plain.index("sha256sum -c") < plain.index("tar xz"), line)
+        check("pinned agent line has no main.tar.gz",
+              "refs/heads/main.tar.gz" not in plain, line)
+        check("pinned run notes the fixed version",
+              ("固定版本 %s" % pin_commit[:12]) in text, text[-2000:])
+        check("pinned run prints no unverified-package warning",
+              "未经校验的 main 包" not in text, text[-2000:])
+
+        # --set-release records the pin without reinstalling; a
+        # later plain install then prints the pinned line. Bad
+        # values are refused and the good pin is left alone.
+        try:
+            os.unlink("/etc/sub-merge/release.json")
+        except FileNotFoundError:
+            pass
+        env_set = dict(os.environ, PATH=fakebin + ":" + os.environ["PATH"],
+                       INSTALL_ENV=install_env,
+                       INSTALL_NGINX_CONF=nginx_conf,
+                       NGX_CONF=nginx_conf)
+        out = subprocess.run(["bash", "install.sh", "--set-release",
+                              pin_commit, pin_sha], cwd=ROOT,
+                             capture_output=True, text=True, env=env_set,
+                             timeout=60)
+        text = out.stdout + out.stderr
+        check("--set-release exits 0 and writes release.json",
+              out.returncode == 0
+              and json.load(open("/etc/sub-merge/release.json")) == {
+                  "commit": pin_commit, "sha256": pin_sha},
+              text[-2000:])
+        out = run_install()
+        text = out.stdout + out.stderr
+        agent_lines = [ln for ln in text.splitlines()
+                       if "bash agent/install-agent.sh" in ln]
+        plain = re.sub(r"\x1b\[[0-9;]*m", "",
+                       agent_lines[0] if agent_lines else "")
+        check("plain re-run after --set-release prints the pinned line",
+              ("archive/%s.tar.gz" % pin_commit) in plain
+              and ("echo '%s  /tmp/sub-merge-release.tar.gz' | sha256sum -c -" % pin_sha) in plain,
+              plain)
+        out = subprocess.run(["bash", "install.sh", "--set-release",
+                              "short", "0" * 64], cwd=ROOT,
+                             capture_output=True, text=True, env=env_set,
+                             timeout=60)
+        check("--set-release refuses a short commit",
+              out.returncode != 0, out.stdout + out.stderr)
+        check("refused --set-release leaves the good pin alone",
+              json.load(open("/etc/sub-merge/release.json")) == {
+                  "commit": pin_commit, "sha256": pin_sha},
+              open("/etc/sub-merge/release.json").read())
+
+        # Invalid release env at install time: the pin is not
+        # recorded, the install still succeeds, and the printed
+        # line falls back to the unverified main tarball.
+        try:
+            os.unlink("/etc/sub-merge/release.json")
+        except FileNotFoundError:
+            pass
+        reset_config()
+        out = run_install({"SUB_MERGE_RELEASE_COMMIT": "xyz",
+                           "SUB_MERGE_RELEASE_SHA256": pin_sha})
+        text = out.stdout + out.stderr
+        check("invalid release env: install still exits 0, pin rejected",
+              out.returncode == 0 and "发布 pin 无效" in text,
+              text[-2000:])
+        check("invalid release env: no release.json, fallback line is unverified main",
+              not os.path.exists("/etc/sub-merge/release.json")
+              and "refs/heads/main.tar.gz" in text
+              and "sha256sum -c" not in text,
+              text[-2000:])
+        reset_config()
 
         # --- fresh install (v3.6): no config at all -> install.sh
         # copies the example (CHANGE-ME placeholders) and the merger
